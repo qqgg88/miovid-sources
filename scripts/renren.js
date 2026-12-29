@@ -6,6 +6,10 @@
 
   const PRIMARY_API = "https://api.yichengwlkj.com";
   const FALLBACK_API = "https://api.rrmj.plus";
+  const DANMU_BASES = [
+    "https://static-dm.yichengwlkj.com",
+    "https://static-dm.lequkeji.com",
+  ];
   const WEB_ORIGIN = "https://mh.yichengwlkj.com";
   const WEB_REFERER = "https://mh.yichengwlkj.com/";
   const SLOT = "vod:renren-js";
@@ -711,6 +715,18 @@
 
       return {
         streams,
+        danmakuTracks: [
+          {
+            label: "人人视频",
+            url: DANMU_BASES[0] + "/v1/produce/danmu/EPISODE/" + encodeURIComponent(episodeSid),
+            format: "auto",
+            headers: {
+              Origin: WEB_ORIGIN,
+              Referer: WEB_REFERER,
+              "User-Agent": UA,
+            },
+          },
+        ],
         skip:
           openSec > startSec || segments.length > 0
             ? {
@@ -720,6 +736,79 @@
             : null,
         renewable: true,
       };
+    },
+
+    async getDanmaku({ episodeId, playData }) {
+      let sid = String(episodeId || "").trim();
+      if (playData) {
+        try {
+          const parsed = JSON.parse(String(playData));
+          if (parsed && parsed.episodeSid) sid = String(parsed.episodeSid).trim();
+        } catch (_) {}
+      }
+      if (!sid) return { comments: [] };
+
+      const dmPath = "/v1/produce/danmu/EPISODE/" + encodeURIComponent(sid);
+      let rawText = "";
+      for (let i = 0; i < DANMU_BASES.length; i++) {
+        try {
+          const res = await Host.http.get(DANMU_BASES[i] + dmPath, {
+            headers: {
+              "User-Agent": UA,
+              Origin: WEB_ORIGIN,
+              Referer: WEB_REFERER,
+              Accept: "application/json, text/plain, */*",
+            },
+            insecureTls: true,
+            timeout: 10,
+          });
+          if (res && res.status === 404) return { comments: [] };
+          if (res && res.ok && res.body) {
+            const body = String(res.body).trim();
+            if (!body || body === "null" || body.indexOf("Document not found") >= 0) {
+              return { comments: [] };
+            }
+            rawText = body;
+            break;
+          }
+        } catch (_) {}
+      }
+      if (!rawText) return { comments: [] };
+
+      let items = [];
+      try {
+        items = JSON.parse(rawText);
+      } catch (_) {
+        return { comments: [] };
+      }
+      if (!Array.isArray(items)) return { comments: [] };
+
+      const comments = [];
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        if (!it || typeof it !== "object") continue;
+        const text = String(it.d || "").trim();
+        if (!text) continue;
+        const parts = String(it.p || "").split(",");
+        const sec = parseFloat(parts[0]);
+        if (!isFinite(sec) || sec < 0) continue;
+        const rawMode = parseInt(parts[1] || "1", 10) || 1;
+        const mode = rawMode === 5 ? 1 : rawMode === 4 || rawMode === 2 ? 2 : 0;
+        let color = 0xffffff;
+        if (parts.length >= 4 && parts[3]) {
+          let cs = String(parts[3]).trim().replace(/^#/, "");
+          if (/^[0-9a-f]{3}$/i.test(cs)) cs = cs[0] + cs[0] + cs[1] + cs[1] + cs[2] + cs[2];
+          if (/^[0-9a-f]{6}$/i.test(cs)) {
+            const parsedHex = parseInt(cs, 16);
+            if (parsedHex > 0) color = parsedHex & 0xffffff;
+          } else if (/^\d+$/.test(cs)) {
+            const parsedDec = parseInt(cs, 10);
+            if (parsedDec > 0) color = parsedDec & 0xffffff;
+          }
+        }
+        comments.push({ timeSec: sec, mode, color, text });
+      }
+      return { comments };
     },
   };
 })();

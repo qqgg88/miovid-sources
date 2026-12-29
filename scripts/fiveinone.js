@@ -323,7 +323,12 @@ async function iqDetail(aid) {
   if (d.score) rem = ("评分：" + d.score + " ") + rem;
   const eps = [];
   if ((d.channelId === 1 || d.channelId === 5) && d.playUrl) {
-    eps.push({ name: "正片", tok: d.playUrl });
+    eps.push({
+      name: "正片",
+      tok: d.playUrl,
+      tvId: String(d.tvId || "").trim(),
+      duration: Number(d.duration || 0) || 0,
+    });
   } else {
     let page = 1;
     while (page <= 20) {
@@ -333,7 +338,14 @@ async function iqDetail(aid) {
       const el = d2.epsodelist || [];
       el.forEach(function (e) {
         const pu = (e || {}).playUrl || "";
-        if (pu) eps.push({ name: cleanText(e.name) || ("第" + e.order + "集"), tok: pu });
+        if (pu) {
+          eps.push({
+            name: cleanText(e.name) || ("第" + e.order + "集"),
+            tok: pu,
+            tvId: String(e.tvId || "").trim(),
+            duration: Number(e.timeLength || e.duration || 0) || 0,
+          });
+        }
       });
       const total = parseInt(d2.total, 10) || 0;
       if (el.length < 200 || page * 200 >= total) break;
@@ -687,7 +699,10 @@ async function fetchDetail(rawId) {
   if (d.typeName) meta.push(d.typeName);
   model.typeName = meta.join(" · ") || (PF_NAME[pf] || "");
   const episodes = (d.episodes || []).map(function (e, ix) {
-    return { num: ix + 1, name: e.name || ("第" + (ix + 1) + "集"), pf: pf, tok: e.tok || "" };
+    var obj = { num: ix + 1, name: e.name || ("第" + (ix + 1) + "集"), pf: pf, tok: e.tok || "" };
+    if (e.tvId) obj.tvId = String(e.tvId);
+    if (e.duration) obj.duration = Number(e.duration) || 0;
+    return obj;
   });
   const detail = { model: model, id: rid, pf: pf, title: d.title, episodes: episodes };
   detailCache[rid] = { at: Date.now(), detail: detail };
@@ -1111,12 +1126,21 @@ globalThis.LiveParsePlugin = {
       if (!d) _fi_origHost.raise("NOT_FOUND", "未找到详情: " + id);
       var m = d.model || {};
       var eps = (d.episodes || []).map(function (ep, idx) {
+        var pd = {
+          rid: id,
+          num: ep.num || (idx + 1),
+          name: ep.name || "",
+          pf: ep.pf || d.pf,
+          tok: ep.tok || ""
+        };
+        if (ep.tvId) pd.tvId = String(ep.tvId);
+        if (ep.duration) pd.duration = Number(ep.duration) || 0;
         return {
           episodeId: String(ep.num || (idx + 1)),
           name: cleanText(ep.name || ("第" + (idx + 1) + "集")),
           index: idx,
           episodeNumber: ep.num || (idx + 1),
-          playData: JSON.stringify({ rid: id, num: ep.num || (idx + 1), name: ep.name || "", pf: ep.pf || d.pf, tok: ep.tok || "" })
+          playData: JSON.stringify(pd)
         };
       });
       return {
@@ -1141,7 +1165,15 @@ globalThis.LiveParsePlugin = {
         if (bParts[1] && bParts[2]) {
           var blStreams = await blPlayStreams(bParts[1], bParts[2]).catch(function () { return []; });
           if (blStreams.length > 0) {
-            return { streams: blStreams };
+            return {
+              streams: blStreams,
+              danmakuTracks: [{
+                label: "哔哩哔哩",
+                url: "https://comment.bilibili.com/" + bParts[2] + ".xml",
+                format: "bilibili_xml",
+                headers: { Referer: "https://www.bilibili.com/", "User-Agent": UA_PC }
+              }]
+            };
           }
         }
       }
@@ -1164,6 +1196,170 @@ globalThis.LiveParsePlugin = {
           headers: hdrs
         }]
       };
+    },
+
+    async getDanmaku(payload) {
+      var raw = String((payload && payload.playData) || "").trim();
+      if (!raw) return { comments: [] };
+      var info;
+      try {
+        info = JSON.parse(raw);
+      } catch (_) {
+        return { comments: [] };
+      }
+      var pf = String(info.pf || "").trim().toLowerCase();
+      var tok = String(info.tok || "").trim();
+
+      if (pf === "bl" || tok.indexOf("blplay|") === 0) {
+        var bp = tok.split("|");
+        var cid = bp.length >= 3 ? String(bp[2] || "").trim() : "";
+        if (!/^\d+$/.test(cid)) return { comments: [] };
+        return {
+          url: "https://comment.bilibili.com/" + cid + ".xml",
+          format: "bilibili_xml",
+          headers: { Referer: "https://www.bilibili.com/", "User-Agent": UA_PC }
+        };
+      }
+
+      if (pf === "tx") {
+        var tm = /\/([A-Za-z0-9]+)\.html(?:[?#]|$)/.exec(tok);
+        if (!tm) return { comments: [] };
+        var txVid = tm[1];
+        var txHdrs = { "User-Agent": UA_PC, Referer: "https://v.qq.com/", Accept: "application/json" };
+        var baseRes = await _fi_origHost.http.get(
+          "https://dm.video.qq.com/barrage/base/" + encodeURIComponent(txVid),
+          { headers: txHdrs, insecureTls: true, timeout: 10 }
+        );
+        if (!baseRes || !baseRes.ok) return { comments: [] };
+        var baseJson;
+        try { baseJson = baseRes.json(); } catch (_) { return { comments: [] }; }
+        var segIdx = (baseJson && baseJson.segment_index) || {};
+        var keys = Object.keys(segIdx).sort(function (a, b) { return Number(a) - Number(b); });
+        var segUrls = [];
+        for (var ki = 0; ki < keys.length && segUrls.length < 40; ki++) {
+          var sn = segIdx[keys[ki]] && segIdx[keys[ki]].segment_name;
+          if (sn) {
+            segUrls.push(
+              "https://dm.video.qq.com/barrage/segment/" +
+                encodeURIComponent(txVid) +
+                "/" +
+                encodeURIComponent(String(sn))
+            );
+          }
+        }
+        var txComments = [];
+        for (var si = 0; si < segUrls.length && txComments.length < 20000; si += 4) {
+          var batch = segUrls.slice(si, si + 4);
+          var resps = await _fi_origHost.http.batch(
+            batch.map(function (u) {
+              return { url: u, method: "GET", headers: txHdrs, insecureTls: true, timeout: 8 };
+            }),
+            4
+          );
+          for (var ri = 0; ri < resps.length; ri++) {
+            var rr = resps[ri];
+            if (!rr || !rr.ok || !rr.response || !rr.response.ok) continue;
+            try {
+              var sj = rr.response.json();
+              var bl = (sj && sj.barrage_list) || [];
+              for (var bi = 0; bi < bl.length; bi++) {
+                var item = bl[bi];
+                if (!item || !item.content) continue;
+                var txt = String(item.content).trim();
+                var off = Number(item.time_offset);
+                if (!txt || !isFinite(off) || off < 0) continue;
+                var col = 0xffffff;
+                var mode = 0;
+                if (item.content_style) {
+                  try {
+                    var st = typeof item.content_style === "string"
+                      ? JSON.parse(item.content_style)
+                      : item.content_style;
+                    if (st && st.color) {
+                      var hx = String(st.color).replace(/^#/, "");
+                      if (/^[0-9a-f]{6}$/i.test(hx)) {
+                        var pc = parseInt(hx, 16);
+                        if (pc > 0) col = pc & 0xffffff;
+                      }
+                    }
+                    if (st && (st.position === 1 || st.position === 2)) mode = st.position;
+                  } catch (_) {}
+                }
+                txComments.push({ timeSec: off / 1000, mode: mode, color: col, text: txt });
+              }
+            } catch (_) {}
+          }
+        }
+        return { comments: txComments };
+      }
+
+      if (pf === "mg") {
+        var mm = /\/b\/(\d+)\/(\d+)\.html/.exec(tok);
+        if (!mm) return { comments: [] };
+        var mgCid = mm[1];
+        var mgVid = mm[2];
+        var mgHdrs = { "User-Agent": UA_PC, Referer: "https://www.mgtv.com/", Accept: "application/json" };
+        var mgComments = [];
+        var curTime = 0;
+        for (var mi = 0; mi < 45 && mgComments.length < 20000; mi++) {
+          var mgUrl =
+            "https://galaxy.bz.mgtv.com/rdbarrage?vid=" +
+            encodeURIComponent(mgVid) +
+            "&cid=" +
+            encodeURIComponent(mgCid) +
+            "&time=" +
+            curTime;
+          var mgRes = await _fi_origHost.http.get(mgUrl, {
+            headers: mgHdrs,
+            insecureTls: true,
+            timeout: 8
+          });
+          if (!mgRes || !mgRes.ok) break;
+          var mj;
+          try { mj = mgRes.json(); } catch (_) { break; }
+          if (!mj || mj.status !== 0 || !mj.data) break;
+          var items = mj.data.items;
+          if (Array.isArray(items)) {
+            for (var ii = 0; ii < items.length; ii++) {
+              var it = items[ii];
+              if (!it || !it.content) continue;
+              var tMs = Number(it.time);
+              var mc = String(it.content).trim();
+              if (!mc || !isFinite(tMs) || tMs < 0) continue;
+              mgComments.push({
+                timeSec: tMs / 1000,
+                mode: it.type === 1 ? 1 : it.type === 2 ? 2 : 0,
+                color: 0xffffff,
+                text: mc
+              });
+            }
+          }
+          var nextTime = Number(mj.data.next);
+          if (!isFinite(nextTime) || nextTime <= curTime) break;
+          curTime = nextTime;
+        }
+        return { comments: mgComments };
+      }
+
+      if (pf === "iq") {
+        var tvId = String(info.tvId || "").replace(/\D+/g, "");
+        if (tvId.length < 4) return { comments: [] };
+        var d1 = tvId.slice(-4, -2);
+        var d2 = tvId.slice(-2);
+        var dur = Number(info.duration || 0) || 0;
+        var parts = dur > 0 ? Math.min(24, Math.max(1, Math.ceil(dur / 300))) : 12;
+        var urls = [];
+        for (var pi = 1; pi <= parts; pi++) {
+          urls.push("https://cmts.iqiyi.com/bullet/" + d1 + "/" + d2 + "/" + tvId + "_300_" + pi + ".z");
+        }
+        return {
+          urls: urls,
+          format: "auto",
+          headers: { Referer: "https://www.iqiyi.com/", "User-Agent": UA_PC }
+        };
+      }
+
+      return { comments: [] };
     }
   };
 

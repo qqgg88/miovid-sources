@@ -476,5 +476,96 @@
       }
       return { streams: streams };
     },
+
+    async getDanmaku(payload) {
+      let vid = "";
+      const rawPd = String((payload && payload.playData) || "").trim();
+      if (rawPd.indexOf("vid:") === 0) {
+        vid = rawPd.slice(4).trim();
+      } else if (/^\d+$/.test(rawPd)) {
+        vid = rawPd;
+      }
+      if (!vid) {
+        const epId = String((payload && payload.episodeId) || "").trim();
+        if (/^\d+$/.test(epId)) vid = epId;
+      }
+      const aidRaw = String((payload && payload.vodId) || "").split("_")[0].replace(/\D+/g, "");
+      if (!vid) return { comments: [] };
+
+      function dmUrl(page) {
+        return (
+          "https://api.danmu.tv.sohu.com/dmh5/dmListAll?act=dmlist_v2&dct=1&request_from=h5_js&vid=" +
+          encodeURIComponent(vid) +
+          "&page=" +
+          page +
+          "&pct=2&from=0&o=4" +
+          (aidRaw ? "&aid=" + encodeURIComponent(aidRaw) : "")
+        );
+      }
+
+      const comments = [];
+      function appendFromJson(j) {
+        const list = (j && j.info && j.info.comments) || [];
+        if (!Array.isArray(list)) return 0;
+        let added = 0;
+        for (let i = 0; i < list.length; i++) {
+          const it = list[i];
+          if (!it || typeof it !== "object") continue;
+          const text = String(it.c || "").trim();
+          const sec = parseFloat(it.v);
+          if (!text || !isFinite(sec) || sec < 0) continue;
+          const tMode = Number(it.type) || 0;
+          comments.push({
+            timeSec: sec,
+            mode: tMode === 1 ? 1 : tMode === 2 ? 2 : 0,
+            color: 0xffffff,
+            text,
+          });
+          added++;
+        }
+        return added;
+      }
+
+      const hdrs = {
+        "User-Agent": UA,
+        Referer: SITE_URL + "/",
+        Accept: "application/json",
+      };
+      const firstRes = await Host.http.get(dmUrl(1), {
+        headers: hdrs,
+        insecureTls: true,
+        timeout: 10,
+      });
+      if (!firstRes || !firstRes.ok) return { comments: [] };
+      let firstAdded = 0;
+      try {
+        firstAdded = appendFromJson(firstRes.json());
+      } catch (_) {
+        return { comments: [] };
+      }
+
+      if (firstAdded >= 50 && typeof Host.http.batch === "function") {
+        for (let start = 2; start <= 10 && comments.length < 20000; start += 3) {
+          const pages = [];
+          for (let p = start; p < start + 3 && p <= 10; p++) pages.push(p);
+          const resps = await Host.http.batch(
+            pages.map(function (p) {
+              return { url: dmUrl(p), method: "GET", headers: hdrs, insecureTls: true, timeout: 10 };
+            }),
+            3,
+          );
+          let batchAdded = 0;
+          for (let i = 0; i < resps.length; i++) {
+            const r = resps[i];
+            if (!r || !r.ok || !r.response || !r.response.ok) continue;
+            try {
+              batchAdded += appendFromJson(r.response.json());
+            } catch (_) {}
+          }
+          if (batchAdded === 0) break;
+        }
+      }
+      return { comments: comments };
+    },
   };
 })();

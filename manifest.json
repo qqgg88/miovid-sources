@@ -49,7 +49,7 @@
           "https://cdn.jsdelivr.net/gh/qqgg88/miovid-sources@main/scripts/dongpiandi.js"
         ],
         "format": "js",
-        "version": "1.0.2",
+        "version": "1.0.3",
         "apiVersion": 1
       },
       "meta": {
@@ -1128,7 +1128,7 @@
           "https://cdn.jsdelivr.net/gh/qqgg88/miovid-sources@main/scripts/renren.js"
         ],
         "format": "js",
-        "version": "1.0.1",
+        "version": "1.0.2",
         "apiVersion": 1
       },
       "auth": {
@@ -1194,7 +1194,7 @@
           "https://cdn.jsdelivr.net/gh/qqgg88/miovid-sources@main/scripts/fiveinone.js"
         ],
         "format": "js",
-        "version": "1.0.1"
+        "version": "1.0.2"
       },
       "meta": {
         "tags": [
@@ -1579,7 +1579,7 @@
           "https://cdn.jsdelivr.net/gh/qqgg88/miovid-sources@main/scripts/bilibili.js"
         ],
         "format": "js",
-        "version": "1.0.1"
+        "version": "1.0.2"
       },
       "meta": {
         "tags": [
@@ -1619,7 +1619,7 @@
           "https://cdn.jsdelivr.net/gh/qqgg88/miovid-sources@main/scripts/sohu.js"
         ],
         "format": "js",
-        "version": "1.0.1"
+        "version": "1.0.2"
       },
       "meta": {
         "tags": [

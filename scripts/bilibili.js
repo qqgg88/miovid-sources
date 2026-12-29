@@ -477,7 +477,32 @@
         const mb = b.url && !b.videoUrl ? 1 : 0;
         return mb - ma;
       });
-      return { streams: streams };
+      return {
+        streams: streams,
+        danmakuTracks: [
+          {
+            label: "哔哩哔哩",
+            url: "https://comment.bilibili.com/" + cid + ".xml",
+            format: "bilibili_xml",
+            headers: { Referer: REFERER, "User-Agent": UA },
+          },
+        ],
+      };
+    },
+
+    async getDanmaku(payload) {
+      let cid = String((payload && payload.episodeId) || "").trim();
+      const raw = String((payload && payload.playData) || "").trim();
+      if (raw.indexOf("|") >= 0) {
+        const parts = raw.split("|");
+        if (parts[1] && parts[1].trim()) cid = parts[1].trim();
+      }
+      if (!cid || !/^\d+$/.test(cid)) return { comments: [] };
+      return {
+        url: "https://comment.bilibili.com/" + cid + ".xml",
+        format: "bilibili_xml",
+        headers: { Referer: REFERER, "User-Agent": UA },
+      };
     },
   };
 })();

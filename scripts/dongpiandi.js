@@ -870,5 +870,254 @@
       for (let i = 0; i < streams.length; i++) delete streams[i]._rank;
       return { streams };
     },
+
+    async getDanmaku({ episodeId, config }) {
+      const base = baseOf(config);
+      const epId = String(episodeId || "").trim();
+      if (!epId) return { comments: [] };
+
+      const src = await apiJson(
+        base,
+        "GET",
+        `/v1/danmuku/episodes/${encodeURIComponent(epId)}/source`,
+      );
+      const status = String((src && src.status) || "").toLowerCase();
+      const manifestUrl = String((src && (src.manifestUrl || src.manifest_url)) || "").trim();
+      if (status !== "ready" || !manifestUrl) return { comments: [] };
+
+      const baseHost = hostOf(base).toLowerCase();
+      function isSameOriginV1(absUrl) {
+        const m = /^https?:\/\/([^/:?#]+)(\/[^?#]*)?/i.exec(absUrl);
+        return Boolean(
+          m &&
+            m[1].toLowerCase() === baseHost &&
+            String(m[2] || "").indexOf("/v1/") === 0,
+        );
+      }
+
+      async function fetchDanmakuJson(rawUrl) {
+        const abs = Host.text.resolveUrl(base + "/", String(rawUrl || "").trim());
+        if (!abs) return null;
+        if (isSameOriginV1(abs)) {
+          const pathMatch = /^https?:\/\/[^/]+(\/.*)$/i.exec(abs);
+          return apiJson(base, "GET", pathMatch ? pathMatch[1] : "/");
+        }
+        const res = await Host.http.get(abs, {
+          headers: { "User-Agent": UA, Accept: "application/json" },
+          insecureTls: true,
+          timeout: 10,
+        });
+        if (!res || !res.ok) return null;
+        try {
+          return res.json();
+        } catch (_) {
+          return null;
+        }
+      }
+
+      function normalizeDmMode(m) {
+        const n = Number(m) || 0;
+        if (n === 5) return 1;
+        if (n === 4 || n === 2) return 2;
+        return 0;
+      }
+
+      function parseDmColor(v) {
+        if (typeof v === "number" && isFinite(v)) {
+          const n = Math.trunc(v);
+          return n <= 0 ? 0xffffff : n & 0xffffff;
+        }
+        if (typeof v === "string") {
+          let s = v.trim().replace(/^#/, "").replace(/^0x/i, "");
+          if (/^[0-9a-f]{3}$/i.test(s)) {
+            s = s[0] + s[0] + s[1] + s[1] + s[2] + s[2];
+          }
+          if (/^[0-9a-f]{6}$/i.test(s)) {
+            const h = parseInt(s, 16);
+            return h > 0 ? h & 0xffffff : 0xffffff;
+          }
+          if (/^\d+$/.test(s)) {
+            const d = parseInt(s, 10);
+            return d > 0 ? d & 0xffffff : 0xffffff;
+          }
+        }
+        return 0xffffff;
+      }
+
+      function isPayloadTimebaseMillis(data, fallbackMillis) {
+        if (!data || typeof data !== "object" || Array.isArray(data)) return fallbackMillis;
+        const tb = String(data.timebase || "").trim().toLowerCase();
+        if (tb === "milliseconds" || tb === "ms") return true;
+        if (tb === "seconds" || tb === "sec" || tb === "s") return false;
+        const sv = String(data.schema_version || "").trim().toLowerCase();
+        if (sv.indexOf("danmuku.") === 0 || sv.indexOf("danmaku.") === 0) return true;
+        if (
+          typeof data.from_ms === "number" ||
+          typeof data.to_ms === "number" ||
+          typeof data.segment_duration_ms === "number"
+        ) {
+          return true;
+        }
+        return fallbackMillis;
+      }
+
+      function parseSingleDm(raw, timebaseMs) {
+        if (Array.isArray(raw)) {
+          if (raw.length < 5) return null;
+          const text = String(raw[4] || "").trim();
+          if (!text) return null;
+          const rt = parseFloat(raw[0]);
+          if (!isFinite(rt) || rt < 0) return null;
+          const isMs =
+            timebaseMs ||
+            (raw.length >= 6 && typeof raw[5] === "string" && raw[5].indexOf("dmc_") === 0);
+          return {
+            timeSec: isMs ? rt / 1000 : rt,
+            mode: normalizeDmMode(raw[1]),
+            color: parseDmColor(raw[2]),
+            text,
+          };
+        }
+        if (!raw || typeof raw !== "object") return null;
+        const text = String(raw.content || raw.text || raw.m || raw.d || "").trim();
+        if (!text) return null;
+        if (typeof raw.p === "string" && raw.p.trim()) {
+          const parts = raw.p.split(",");
+          const pt = parseFloat(parts[0]);
+          if (!isFinite(pt) || pt < 0) return null;
+          const mode = parts.length >= 2 ? normalizeDmMode(parts[1]) : 0;
+          const color =
+            parts.length >= 4
+              ? parseDmColor(parts[3])
+              : parts.length === 3
+                ? parseDmColor(parts[2])
+                : 0xffffff;
+          return {
+            timeSec: timebaseMs ? pt / 1000 : pt,
+            mode,
+            color,
+            text,
+          };
+        }
+        let timeSec = -1;
+        if (typeof raw.time_ms === "number" && isFinite(raw.time_ms)) {
+          timeSec = raw.time_ms / 1000;
+        } else if (typeof raw.timeMs === "number" && isFinite(raw.timeMs)) {
+          timeSec = raw.timeMs / 1000;
+        } else if (typeof raw.timeSec === "number" && isFinite(raw.timeSec)) {
+          timeSec = raw.timeSec;
+        } else if (typeof raw.time === "number" && isFinite(raw.time)) {
+          timeSec = timebaseMs ? raw.time / 1000 : raw.time;
+        } else if (typeof raw.t === "number" && isFinite(raw.t)) {
+          timeSec = timebaseMs ? raw.t / 1000 : raw.t;
+        }
+        if (!isFinite(timeSec) || timeSec < 0) return null;
+        return {
+          timeSec,
+          mode: normalizeDmMode(raw.mode != null ? raw.mode : raw.type),
+          color: parseDmColor(raw.color),
+          text,
+        };
+      }
+
+      function parseDanmakuPayload(data, baseUrl, fallbackMillis) {
+        const timebaseMs = isPayloadTimebaseMillis(data, fallbackMillis);
+        const items = [];
+        const windowUrls = [];
+        if (Array.isArray(data)) {
+          for (let i = 0; i < data.length; i++) {
+            const c = parseSingleDm(data[i], timebaseMs);
+            if (c) items.push(c);
+          }
+          return { items, windowUrls, timebaseMs };
+        }
+        if (!data || typeof data !== "object") {
+          return { items, windowUrls, timebaseMs };
+        }
+        const listKeys = ["items", "danmaku", "danmuku", "comments", "data"];
+        for (let k = 0; k < listKeys.length; k++) {
+          const arr = data[listKeys[k]];
+          if (!Array.isArray(arr)) continue;
+          for (let i = 0; i < arr.length; i++) {
+            const c = parseSingleDm(arr[i], timebaseMs);
+            if (c) items.push(c);
+          }
+        }
+        const winKeys = ["windows", "segments", "chunks"];
+        for (let k = 0; k < winKeys.length; k++) {
+          const ws = data[winKeys[k]];
+          if (!Array.isArray(ws)) continue;
+          for (let i = 0; i < ws.length; i++) {
+            const w = ws[i];
+            if (!w || typeof w !== "object") continue;
+            if (Array.isArray(w.items) && w.items.length > 0) {
+              const wm = isPayloadTimebaseMillis(w, timebaseMs);
+              for (let j = 0; j < w.items.length; j++) {
+                const c = parseSingleDm(w.items[j], wm);
+                if (c) items.push(c);
+              }
+            } else if (w.url) {
+              const resolved = Host.text.resolveUrl(baseUrl, String(w.url).trim());
+              if (resolved) windowUrls.push(resolved);
+            }
+          }
+        }
+        return { items, windowUrls, timebaseMs };
+      }
+
+      const manifestAbs = Host.text.resolveUrl(base + "/", manifestUrl);
+      const manifestData = await fetchDanmakuJson(manifestAbs);
+      if (!manifestData) return { comments: [] };
+      const parsed = parseDanmakuPayload(manifestData, manifestAbs, false);
+      const allComments = parsed.items.slice();
+      if (allComments.length > 0) {
+        return { comments: allComments };
+      }
+
+      const pendingUrls = parsed.windowUrls.slice(0, 48);
+      if (pendingUrls.length > 0) {
+        const firstData = await fetchDanmakuJson(pendingUrls[0]).catch(() => null);
+        if (firstData) {
+          const fp = parseDanmakuPayload(firstData, pendingUrls[0], parsed.timebaseMs);
+          for (let i = 0; i < fp.items.length; i++) allComments.push(fp.items[i]);
+        }
+        const rest = pendingUrls.slice(1);
+        for (let i = 0; i < rest.length && allComments.length < 20000; i += 4) {
+          const chunk = rest.slice(i, i + 4);
+          const allExternal = chunk.every((u) => !isSameOriginV1(u));
+          if (allExternal && typeof Host.http.batch === "function") {
+            const resps = await Host.http.batch(
+              chunk.map((u) => ({
+                url: u,
+                method: "GET",
+                headers: { "User-Agent": UA, Accept: "application/json" },
+                insecureTls: true,
+                timeout: 10,
+              })),
+              4,
+            );
+            for (let j = 0; j < resps.length; j++) {
+              const r = resps[j];
+              if (!r || !r.ok || !r.response || !r.response.ok) continue;
+              try {
+                const wd = r.response.json();
+                const wp = parseDanmakuPayload(wd, chunk[j], parsed.timebaseMs);
+                for (let m = 0; m < wp.items.length; m++) allComments.push(wp.items[m]);
+              } catch (_) {}
+            }
+          } else {
+            const results = await Promise.all(
+              chunk.map((u) => fetchDanmakuJson(u).catch(() => null)),
+            );
+            for (let j = 0; j < results.length; j++) {
+              if (!results[j]) continue;
+              const wp = parseDanmakuPayload(results[j], chunk[j], parsed.timebaseMs);
+              for (let m = 0; m < wp.items.length; m++) allComments.push(wp.items[m]);
+            }
+          }
+        }
+      }
+      return { comments: allComments };
+    },
   };
 })();
