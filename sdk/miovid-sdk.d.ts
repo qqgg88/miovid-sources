@@ -73,6 +73,7 @@ declare global {
     localProxy: boolean;
     streamingRelay: boolean;
     cloudSession: boolean;
+    webviewEval: boolean;
   }
 
   type HostMultipartPart = {
@@ -115,6 +116,35 @@ declare global {
      * - `"raw"`: sends only caller-supplied headers.
      */
     headersPreset?: "browser" | "raw";
+  }
+
+  interface HostWebViewEvalOptions {
+    /** Target page URL (must be `https://` public host unless local policy allows private). */
+    url: string;
+    /** JavaScript body to run in the page (supports `await` / `return`). */
+    script: string;
+    /** Optional JavaScript expression polled until truthy before running `script`. */
+    readyScript?: string;
+    /** Optional custom User-Agent override. */
+    userAgent?: string;
+    /** `"platform_cookie"` (default) injects the calling plugin's stored cookies, or `"none"`. */
+    authMode?: "platform_cookie" | "none";
+    /** Optional session slot override when permitted. */
+    platformId?: string;
+    /** Domains used when seeding cookies into the isolated hidden WebView. */
+    cookieDomains?: string[];
+    /** Automatically mute and pause `<video>`/`<audio>` elements (default `true`). */
+    muteMedia?: boolean;
+    /** Timeout in ms waiting for `readyScript` (default 25000, max 45000). */
+    readyTimeoutMs?: number;
+    /** Timeout in ms waiting for `script` completion (default 12000, max 30000). */
+    evalTimeoutMs?: number;
+    /** Idle reuse window in ms before destroying the hidden WebView (default 90000, max 180000). */
+    keepAliveMs?: number;
+  }
+
+  interface HostWebViewEvalResult {
+    value: unknown;
   }
 
   interface HostHttpResponse {
@@ -351,6 +381,9 @@ declare global {
     time: {
       nowMillis(): number;
       sleep(ms: number): void;
+    };
+    webview: {
+      eval(options: HostWebViewEvalOptions): Promise<HostWebViewEvalResult>;
     };
     ws: {
       open(options: { url: string; headers?: Record<string, string> }): Promise<HostWsConnection>;

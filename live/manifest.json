@@ -1,0 +1,330 @@
+{
+  "schema": "miovid.manifest/v1",
+  "id": "qqgg88-miovid-live-danmaku",
+  "name": "MioVid 直播弹幕互动扩展 (全平台)",
+  "author": "qqgg88",
+  "homepage": "https://github.com/qqgg88/miovid-sources",
+  "ttlSec": 21600,
+  "requiredPermissions": ["network:public", "auth:session"],
+  "mirrors": [
+    "https://gh-proxy.org/{url}",
+    "https://gh-proxy.com/{url}"
+  ],
+  "items": [
+    {
+      "id": "bilibili-danmaku",
+      "name": "哔哩哔哩 · 发弹幕 (纯 HTTP)",
+      "driver": "script_js",
+      "capabilities": ["addon"],
+      "requiredPermissions": ["network:public", "auth:session"],
+      "source": {
+        "url": "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/live/danmaku/bilibili.js",
+        "urls": [
+          "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/live/danmaku/bilibili.js",
+          "https://cdn.jsdelivr.net/gh/qqgg88/miovid-sources@main/live/danmaku/bilibili.js"
+        ],
+        "format": "js",
+        "version": "1.0.0",
+        "apiVersion": 1
+      },
+      "meta": { "tags": ["直播", "发弹幕", "纯HTTP"], "geoHint": "CN", "nsfw": false, "enabledByDefault": true },
+      "attach": {
+        "targetKind": "live",
+        "targets": ["bilibili", "bili"],
+        "provides": ["sendDanmaku"],
+        "mode": "fallback",
+        "priority": 100
+      }
+    },
+    {
+      "id": "twitch-danmaku",
+      "name": "Twitch · 发弹幕 (纯 HTTP Helix)",
+      "driver": "script_js",
+      "capabilities": ["addon"],
+      "requiredPermissions": ["network:public", "auth:session"],
+      "source": {
+        "url": "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/live/danmaku/twitch.js",
+        "urls": [
+          "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/live/danmaku/twitch.js",
+          "https://cdn.jsdelivr.net/gh/qqgg88/miovid-sources@main/live/danmaku/twitch.js"
+        ],
+        "format": "js",
+        "version": "1.0.0",
+        "apiVersion": 1
+      },
+      "meta": { "tags": ["直播", "发弹幕", "纯HTTP"], "geoHint": "GLOBAL", "nsfw": false, "enabledByDefault": true },
+      "attach": {
+        "targetKind": "live",
+        "targets": ["twitch"],
+        "provides": ["sendDanmaku"],
+        "mode": "fallback",
+        "priority": 100
+      }
+    },
+    {
+      "id": "youtube-danmaku",
+      "name": "YouTube · 发弹幕 (纯 HTTP)",
+      "driver": "script_js",
+      "capabilities": ["addon"],
+      "requiredPermissions": ["network:public", "auth:session"],
+      "source": {
+        "url": "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/live/danmaku/youtube.js",
+        "urls": [
+          "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/live/danmaku/youtube.js",
+          "https://cdn.jsdelivr.net/gh/qqgg88/miovid-sources@main/live/danmaku/youtube.js"
+        ],
+        "format": "js",
+        "version": "1.0.0",
+        "apiVersion": 1
+      },
+      "meta": { "tags": ["直播", "发弹幕", "纯HTTP"], "geoHint": "GLOBAL", "nsfw": false, "enabledByDefault": true },
+      "attach": {
+        "targetKind": "live",
+        "targets": ["youtube"],
+        "provides": ["sendDanmaku", "auth"],
+        "mode": "fallback",
+        "priority": 100
+      },
+      "auth": {
+        "mode": "optional",
+        "methods": ["webview", "cookie"],
+        "loginUrl": "https://accounts.google.com/ServiceLogin?service=youtube",
+        "cookieDomains": [".youtube.com", ".google.com", "www.youtube.com"],
+        "cookieNames": ["SAPISID", "__Secure-3PAPISID"],
+        "hint": "登录 Google / YouTube 账号后即可在直播间发送聊天消息"
+      }
+    },
+    {
+      "id": "ks-danmaku",
+      "name": "快手 · 发弹幕 (HTTP 优先)",
+      "driver": "script_js",
+      "capabilities": ["addon"],
+      "requiredPermissions": ["network:public", "auth:session"],
+      "source": {
+        "url": "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/live/danmaku/ks.js",
+        "urls": [
+          "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/live/danmaku/ks.js",
+          "https://cdn.jsdelivr.net/gh/qqgg88/miovid-sources@main/live/danmaku/ks.js"
+        ],
+        "format": "js",
+        "version": "1.0.0",
+        "apiVersion": 1
+      },
+      "meta": { "tags": ["直播", "发弹幕", "HTTP优先"], "geoHint": "CN", "nsfw": false, "enabledByDefault": true },
+      "attach": {
+        "targetKind": "live",
+        "targets": ["ks", "kuaishou"],
+        "provides": ["sendDanmaku"],
+        "mode": "fallback",
+        "priority": 100
+      }
+    },
+    {
+      "id": "douyin-danmaku",
+      "name": "抖音 · 发弹幕 (懒加载 WebView)",
+      "driver": "script_js",
+      "capabilities": ["addon"],
+      "requiredPermissions": ["network:public", "auth:session"],
+      "source": {
+        "url": "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/live/danmaku/douyin.js",
+        "urls": [
+          "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/live/danmaku/douyin.js",
+          "https://cdn.jsdelivr.net/gh/qqgg88/miovid-sources@main/live/danmaku/douyin.js"
+        ],
+        "format": "js",
+        "version": "1.0.0",
+        "apiVersion": 1
+      },
+      "meta": { "tags": ["直播", "发弹幕", "懒加载WebView"], "geoHint": "CN", "nsfw": false, "enabledByDefault": true },
+      "attach": {
+        "targetKind": "live",
+        "targets": ["douyin"],
+        "provides": ["sendDanmaku"],
+        "mode": "fallback",
+        "priority": 100
+      }
+    },
+    {
+      "id": "huya-danmaku",
+      "name": "虎牙 · 发弹幕 (懒加载 WebView)",
+      "driver": "script_js",
+      "capabilities": ["addon"],
+      "requiredPermissions": ["network:public", "auth:session"],
+      "source": {
+        "url": "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/live/danmaku/huya.js",
+        "urls": [
+          "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/live/danmaku/huya.js",
+          "https://cdn.jsdelivr.net/gh/qqgg88/miovid-sources@main/live/danmaku/huya.js"
+        ],
+        "format": "js",
+        "version": "1.0.0",
+        "apiVersion": 1
+      },
+      "meta": { "tags": ["直播", "发弹幕", "懒加载WebView"], "geoHint": "CN", "nsfw": false, "enabledByDefault": true },
+      "attach": {
+        "targetKind": "live",
+        "targets": ["huya"],
+        "provides": ["sendDanmaku", "auth"],
+        "mode": "fallback",
+        "priority": 100
+      },
+      "auth": {
+        "mode": "optional",
+        "methods": ["webview", "cookie"],
+        "loginUrl": "https://www.huya.com/",
+        "cookieDomains": [".huya.com", "huya.com", "www.huya.com", "udblgn.huya.com"],
+        "cookieNames": ["yyuid", "udb_uid", "udb_biztoken", "udb_oar"],
+        "hint": "登录虎牙账号后即可在直播间发送弹幕"
+      }
+    },
+    {
+      "id": "douyu-danmaku",
+      "name": "斗鱼 · 发弹幕 (懒加载 WebView)",
+      "driver": "script_js",
+      "capabilities": ["addon"],
+      "requiredPermissions": ["network:public", "auth:session"],
+      "source": {
+        "url": "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/live/danmaku/douyu.js",
+        "urls": [
+          "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/live/danmaku/douyu.js",
+          "https://cdn.jsdelivr.net/gh/qqgg88/miovid-sources@main/live/danmaku/douyu.js"
+        ],
+        "format": "js",
+        "version": "1.0.0",
+        "apiVersion": 1
+      },
+      "meta": { "tags": ["直播", "发弹幕", "懒加载WebView"], "geoHint": "CN", "nsfw": false, "enabledByDefault": true },
+      "attach": {
+        "targetKind": "live",
+        "targets": ["douyu"],
+        "provides": ["sendDanmaku"],
+        "mode": "fallback",
+        "priority": 100
+      }
+    },
+    {
+      "id": "xiaohongshu-danmaku",
+      "name": "小红书 · 发弹幕 (懒加载 WebView)",
+      "driver": "script_js",
+      "capabilities": ["addon"],
+      "requiredPermissions": ["network:public", "auth:session"],
+      "source": {
+        "url": "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/live/danmaku/xiaohongshu.js",
+        "urls": [
+          "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/live/danmaku/xiaohongshu.js",
+          "https://cdn.jsdelivr.net/gh/qqgg88/miovid-sources@main/live/danmaku/xiaohongshu.js"
+        ],
+        "format": "js",
+        "version": "1.0.0",
+        "apiVersion": 1
+      },
+      "meta": { "tags": ["直播", "发弹幕", "懒加载WebView"], "geoHint": "CN", "nsfw": false, "enabledByDefault": true },
+      "attach": {
+        "targetKind": "live",
+        "targets": ["xiaohongshu", "xhs"],
+        "provides": ["sendDanmaku"],
+        "mode": "fallback",
+        "priority": 100
+      }
+    },
+    {
+      "id": "cc-danmaku",
+      "name": "网易CC · 发弹幕 (懒加载 WebView)",
+      "driver": "script_js",
+      "capabilities": ["addon"],
+      "requiredPermissions": ["network:public", "auth:session"],
+      "source": {
+        "url": "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/live/danmaku/cc.js",
+        "urls": [
+          "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/live/danmaku/cc.js",
+          "https://cdn.jsdelivr.net/gh/qqgg88/miovid-sources@main/live/danmaku/cc.js"
+        ],
+        "format": "js",
+        "version": "1.0.0",
+        "apiVersion": 1
+      },
+      "meta": { "tags": ["直播", "发弹幕", "懒加载WebView"], "geoHint": "CN", "nsfw": false, "enabledByDefault": true },
+      "attach": {
+        "targetKind": "live",
+        "targets": ["cc", "netease_cc"],
+        "provides": ["sendDanmaku", "auth"],
+        "mode": "fallback",
+        "priority": 100
+      },
+      "auth": {
+        "mode": "optional",
+        "methods": ["webview", "cookie"],
+        "loginUrl": "https://cc.163.com/",
+        "cookieDomains": [".163.com", "cc.163.com", "reg.163.com"],
+        "cookieNames": ["cc_uid", "NTES_SESS", "P_INFO"],
+        "hint": "登录网易CC账号后即可在直播间发送弹幕"
+      }
+    },
+    {
+      "id": "yy-danmaku",
+      "name": "YY直播 · 发弹幕 (懒加载 WebView)",
+      "driver": "script_js",
+      "capabilities": ["addon"],
+      "requiredPermissions": ["network:public", "auth:session"],
+      "source": {
+        "url": "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/live/danmaku/yy.js",
+        "urls": [
+          "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/live/danmaku/yy.js",
+          "https://cdn.jsdelivr.net/gh/qqgg88/miovid-sources@main/live/danmaku/yy.js"
+        ],
+        "format": "js",
+        "version": "1.0.0",
+        "apiVersion": 1
+      },
+      "meta": { "tags": ["直播", "发弹幕", "懒加载WebView"], "geoHint": "CN", "nsfw": false, "enabledByDefault": true },
+      "attach": {
+        "targetKind": "live",
+        "targets": ["yy"],
+        "provides": ["sendDanmaku", "auth"],
+        "mode": "fallback",
+        "priority": 100
+      },
+      "auth": {
+        "mode": "optional",
+        "methods": ["webview", "cookie"],
+        "loginUrl": "https://www.yy.com/",
+        "cookieDomains": [".yy.com", "yy.com", "www.yy.com", "udb.yy.com"],
+        "cookieNames": ["yyuid", "udb_oar", "udb_biztoken"],
+        "hint": "登录 YY 账号后即可在直播间发送弹幕"
+      }
+    },
+    {
+      "id": "qie-danmaku",
+      "name": "企鹅体育 · 发弹幕 (懒加载 WebView)",
+      "driver": "script_js",
+      "capabilities": ["addon"],
+      "requiredPermissions": ["network:public", "auth:session"],
+      "source": {
+        "url": "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/live/danmaku/qie.js",
+        "urls": [
+          "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/live/danmaku/qie.js",
+          "https://cdn.jsdelivr.net/gh/qqgg88/miovid-sources@main/live/danmaku/qie.js"
+        ],
+        "format": "js",
+        "version": "1.0.0",
+        "apiVersion": 1
+      },
+      "meta": { "tags": ["直播", "发弹幕", "懒加载WebView"], "geoHint": "CN", "nsfw": false, "enabledByDefault": true },
+      "attach": {
+        "targetKind": "live",
+        "targets": ["qie"],
+        "provides": ["sendDanmaku", "auth"],
+        "mode": "fallback",
+        "priority": 100
+      },
+      "auth": {
+        "mode": "optional",
+        "methods": ["webview", "cookie"],
+        "loginUrl": "https://www.qie.tv/",
+        "cookieDomains": [".qie.tv", "qie.tv", "www.qie.tv"],
+        "cookieNames": ["token", "uid", "qie_auth"],
+        "hint": "登录企鹅体育账号后即可在直播间发送弹幕"
+      }
+    }
+  ]
+}

@@ -66,6 +66,10 @@ def main() -> int:
     parser.add_argument("--probe", action="store_true", help="Probe remote CMS/T4 liveness")
     args = parser.parse_args()
     data = validate_manifest(ROOT / "manifest.json")
+    for extra in ("live/manifest.json", "av/manifest.json"):
+        p = ROOT / extra
+        if p.is_file():
+            validate_manifest(p)
     if args.probe:
         failed = probe_http(data)
         if failed:
