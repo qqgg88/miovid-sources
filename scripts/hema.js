@@ -74,7 +74,7 @@
     }
   }
 
-  function mapBooks(books, seen) {
+  function mapBooks(books, seen, isBanner) {
     const out = [];
     if (!Array.isArray(books)) return out;
     for (var i = 0; i < books.length; i++) {
@@ -85,10 +85,24 @@
         if (seen[vid]) continue;
         seen[vid] = true;
       }
+      const pcUrl = cleanPoster(b.pcUrl);
+      const poster = isBanner
+        ? cleanPoster(b.wapUrl || b.coverWap || b.pcUrl)
+        : cleanPoster(b.coverWap || b.wapUrl);
+      const genres = Array.isArray(b.bookTypeThree)
+        ? b.bookTypeThree
+            .map(function (t) {
+              return cleanText(t && t.name);
+            })
+            .filter(Boolean)
+            .slice(0, 3)
+        : undefined;
       out.push({
         vodId: vid,
         title: String(b.bookName),
-        poster: cleanPoster(b.coverWap || b.wapUrl),
+        poster: poster,
+        backdrop: isBanner && pcUrl ? pcUrl : undefined,
+        genres: genres && genres.length > 0 ? genres : undefined,
         remark: makeRemark(b.statusDesc, b.totalChapterNum),
         kind: "short_drama",
       });
@@ -153,12 +167,26 @@
       const html = await fetchHtml(host, "/");
       const props = extractPageProps(html);
       const seen = Object.create(null);
-      let featured = mapBooks(props.bannerList, seen);
+      const featured = mapBooks(props.bannerList, seen, true);
+      const sections = [];
       if (Array.isArray(props.seoColumnVos)) {
         for (var i = 0; i < props.seoColumnVos.length; i++) {
           const col = props.seoColumnVos[i];
-          if (col && Array.isArray(col.bookInfos)) {
-            featured = featured.concat(mapBooks(col.bookInfos, seen));
+          if (!col || !Array.isArray(col.bookInfos)) continue;
+          const colItems = mapBooks(col.bookInfos, Object.create(null), false);
+          if (colItems.length > 0) {
+            sections.push({
+              id: String(col.id || "col_" + i),
+              title: cleanText(col.name || col.title || "短剧推荐"),
+              items: colItems,
+            });
+            for (var j = 0; j < colItems.length; j++) {
+              const vid = colItems[j].vodId;
+              if (!seen[vid]) {
+                seen[vid] = true;
+                featured.push(colItems[j]);
+              }
+            }
           }
         }
       }
@@ -167,6 +195,7 @@
           return { id: c[0], name: c[1], filters: [] };
         }),
         featured: featured,
+        sections: sections,
       };
     },
 

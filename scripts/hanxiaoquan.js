@@ -262,6 +262,18 @@
       .trim();
   }
 
+  function pickBackdrop(row) {
+    if (!row) return undefined;
+    const direct = String(row.bannerImage || row.hImage || row.horizontalImage || "").trim();
+    if (direct) return direct;
+    const img = row.image;
+    if (img && typeof img === "object") {
+      const hUrl = String(img.horizontalUrl || img.bannerUrl || "").trim();
+      if (hUrl) return hUrl;
+    }
+    return undefined;
+  }
+
   function mapSeriesList(arr, defaultKind) {
     if (!Array.isArray(arr)) return [];
     const out = [];
@@ -272,11 +284,45 @@
         vodId: String(t.sid),
         title: String(t.name).trim(),
         poster: pickPoster(t),
+        backdrop: pickBackdrop(t),
         remark: formatRemark(t),
         kind: t.category ? kindForCategory(t.category) : defaultKind || "series",
       });
     }
     return out;
+  }
+
+  function collectRecommendSections(rec) {
+    const sections = [];
+    if (!rec || typeof rec !== "object") return sections;
+    const candidateArrays = [];
+    if (Array.isArray(rec)) candidateArrays.push(rec);
+    else {
+      const keys = ["blocks", "list", "modules"];
+      for (let i = 0; i < keys.length; i++) {
+        if (Array.isArray(rec[keys[i]])) candidateArrays.push(rec[keys[i]]);
+      }
+    }
+    for (let a = 0; a < candidateArrays.length; a++) {
+      const arr = candidateArrays[a];
+      for (let i = 0; i < arr.length; i++) {
+        const blk = arr[i];
+        if (!blk || typeof blk !== "object") continue;
+        const secTitle = String(blk.title || blk.name || "").trim();
+        if (!secTitle) continue;
+        const rawList = blk.seriesList || blk.list || blk.items || blk.data;
+        if (!Array.isArray(rawList)) continue;
+        const items = mapSeriesList(rawList, "series");
+        if (items.length > 0) {
+          sections.push({
+            id: "rec_" + sections.length,
+            title: secTitle,
+            items: items,
+          });
+        }
+      }
+    }
+    return sections;
   }
 
   function collectRecommendList(obj, out, seen) {
@@ -499,6 +545,7 @@
       });
       const featured = [];
       const seen = Object.create(null);
+      const sections = rec ? collectRecommendSections(rec) : [];
       if (rec) collectRecommendList(rec, featured, seen);
       if (featured.length === 0 && cate) {
         featured.push.apply(featured, mapSeriesList(cate.seriesList, "series"));
@@ -506,6 +553,7 @@
       return {
         categories: buildCategories(cate),
         featured: featured,
+        sections: sections.length > 0 ? sections : undefined,
       };
     },
 

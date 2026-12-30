@@ -546,23 +546,30 @@
     return "other";
   }
 
-  function normalizeVodItem(row, catId) {
+  function normalizeVodItem(row, catId, isBanner) {
     if (!row || !row.vod_id || !row.vod_name) return null;
     const remark = row.vod_scroe || row.vod_score || row.vod_continu || "";
+    const rawScore = String(row.vod_scroe || row.vod_score || "").trim();
+    const numericRating = /^\d+(?:\.\d+)?$/.test(rawScore) && Number(rawScore) > 0 ? rawScore : undefined;
+    const rawBackdrop = String(
+      row.vod_pic_slide || row.vod_pic_thumb || (isBanner ? row.vod_pic : "") || ""
+    ).trim();
     return {
       vodId: String(row.vod_id),
       title: String(row.vod_name).trim(),
       poster: row.vod_pic ? String(row.vod_pic).trim() : null,
+      backdrop: rawBackdrop || undefined,
+      rating: numericRating,
       remark: remark ? String(remark).trim() : null,
       kind: catId ? kindForCategory(catId) : null,
     };
   }
 
-  function mapVodList(list, catId) {
+  function mapVodList(list, catId, isBanner) {
     if (!Array.isArray(list)) return [];
     const out = [];
     for (let i = 0; i < list.length; i++) {
-      const item = normalizeVodItem(list[i], catId);
+      const item = normalizeVodItem(list[i], catId, isBanner);
       if (item) out.push(item);
     }
     return out;
@@ -769,9 +776,31 @@
       const res = await apiCall(state, "/App/IndexList/index", { ns: "", nt: nowSec(), pid: "1" });
       const blocks = Array.isArray(res && res.list) ? res.list : [];
       const featured = [];
+      const sections = [];
       const seen = Object.create(null);
+
+      if (blocks.length > 0 && Array.isArray(blocks[0] && blocks[0].list)) {
+        const bannerItems = mapVodList(blocks[0].list, null, true);
+        for (let b = 0; b < bannerItems.length; b++) {
+          if (!seen[bannerItems[b].vodId]) {
+            seen[bannerItems[b].vodId] = true;
+            featured.push(bannerItems[b]);
+          }
+        }
+      }
+
       for (let i = 1; i < blocks.length; i++) {
-        const items = mapVodList(blocks[i] && blocks[i].list, null);
+        const blk = blocks[i];
+        const items = mapVodList(blk && blk.list, null, false);
+        if (items.length === 0) continue;
+        const secTitle = String((blk && (blk.title || blk.name || blk.type_name)) || "").trim();
+        if (secTitle) {
+          sections.push({
+            id: "blk_" + i,
+            title: secTitle,
+            items: items,
+          });
+        }
         for (let j = 0; j < items.length; j++) {
           if (!seen[items[j].vodId]) {
             seen[items[j].vodId] = true;
@@ -782,6 +811,7 @@
       return {
         categories: buildCategories(),
         featured: featured,
+        sections: sections,
       };
     },
 

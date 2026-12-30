@@ -138,16 +138,24 @@
     return m ? encodeToken(m[1]) : "";
   }
 
-  function mapShowItems(host, rows, kind) {
+  function mapShowItems(host, rows, kind, isBanner) {
     const items = [];
     if (!Array.isArray(rows)) return items;
     for (var i = 0; i < rows.length; i++) {
       const v = rows[i];
       if (!v || !v.url || !v.title) continue;
+      const urlStr = String(v.url).trim();
+      if (isBanner && !urlStr.startsWith("/play/")) continue;
+      const imgUrl = absUrl(host, v.img);
+      const des = v.des ? String(v.des).trim() : "";
+      const score = v.score ? String(v.score).trim() : "";
       items.push({
-        vodId: String(v.url),
-        title: String(v.title),
-        poster: absUrl(host, v.img),
+        vodId: urlStr,
+        title: String(v.title).trim(),
+        poster: imgUrl,
+        backdrop: isBanner && imgUrl ? imgUrl : undefined,
+        subtitle: des || null,
+        rating: score || null,
         remark: v.remark ? String(v.remark) : null,
         year: parseYear(v.years),
         kind: kind || null,
@@ -160,7 +168,8 @@
     async home(payload) {
       const host = getHost(payload && payload.config);
       const token = await getAccessToken(host, "/", "");
-      let featured = [];
+      const featured = [];
+      const sections = [];
       if (token) {
         const body = await fetchText(
           host + "/libs/VodList.api.php?home=index&token=" + token,
@@ -169,14 +178,44 @@
         );
         try {
           const json = JSON.parse(body);
-          const blocks = (json.data && json.data.movie) || [];
+          const data = (json && json.data) || {};
           const seen = Object.create(null);
-          for (var i = 0; i < blocks.length; i++) {
-            const mapped = mapShowItems(host, blocks[i] && blocks[i].show, null);
-            for (var j = 0; j < mapped.length; j++) {
-              if (!seen[mapped[j].vodId]) {
-                seen[mapped[j].vodId] = true;
-                featured.push(mapped[j]);
+
+          const bannerRaw = data.banner && Array.isArray(data.banner.show) ? data.banner.show : [];
+          const bannerItems = mapShowItems(host, bannerRaw, null, true);
+          for (var b = 0; b < bannerItems.length; b++) {
+            if (!seen[bannerItems[b].vodId]) {
+              seen[bannerItems[b].vodId] = true;
+              featured.push(bannerItems[b]);
+            }
+          }
+
+          const groupMeta = [
+            { key: "rebo", kind: null, defaultTitle: "正在热播" },
+            { key: "movie", kind: "movie", defaultTitle: "热门电影" },
+            { key: "tv", kind: "series", defaultTitle: "热门剧集" },
+            { key: "ct", kind: "anime", defaultTitle: "热门动漫" },
+          ];
+          for (var g = 0; g < groupMeta.length; g++) {
+            const gm = groupMeta[g];
+            const rawGroup = data[gm.key];
+            const blocks = Array.isArray(rawGroup) ? rawGroup : rawGroup ? [rawGroup] : [];
+            for (var i = 0; i < blocks.length; i++) {
+              const blk = blocks[i];
+              if (!blk || !Array.isArray(blk.show)) continue;
+              const mapped = mapShowItems(host, blk.show, gm.kind, false);
+              if (mapped.length === 0) continue;
+              const secTitle = String(blk.name || blk.title || "").trim() || gm.defaultTitle;
+              sections.push({
+                id: gm.key + "_" + i,
+                title: secTitle,
+                items: mapped,
+              });
+              for (var j = 0; j < mapped.length; j++) {
+                if (!seen[mapped[j].vodId]) {
+                  seen[mapped[j].vodId] = true;
+                  featured.push(mapped[j]);
+                }
               }
             }
           }
@@ -186,7 +225,8 @@
         categories: CATEGORIES.map(function (c) {
           return { id: c[0], name: c[1], filters: [] };
         }),
-        featured: featured.slice(0, 36),
+        featured: featured.slice(0, 48),
+        sections: sections,
       };
     },
 

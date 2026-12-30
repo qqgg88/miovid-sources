@@ -70,22 +70,35 @@
     }
   }
 
-  function mapVods(arr) {
+  function mapVods(arr, options) {
+    const opts = options || {};
+    const isBanner = Boolean(opts.isBanner);
+    const defaultKind = opts.kind || null;
     const out = [];
     if (!Array.isArray(arr)) return out;
     for (var i = 0; i < arr.length; i++) {
       const it = arr[i];
       if (!it || !it.vod_id || String(it.vod_id) === "0") continue;
+      if (it.type !== undefined && it.type !== null && Number(it.type) !== 0) continue;
+      if (String(it.advert_link || "").trim()) continue;
       const title = cleanText(it.vod_name || "");
       if (!title) continue;
-      const pic = String(it.vod_pic || it.vod_pic_thumb || "").trim();
+      const rawPic = String(it.vod_pic || "").trim();
+      const rawThumb = String(it.vod_pic_thumb || "").trim();
+      const pic = rawPic || rawThumb;
+      const hasBackdrop = isBanner
+        ? Boolean(rawThumb || rawPic)
+        : Boolean(rawThumb && rawPic && rawThumb !== rawPic);
+      const backdrop = hasBackdrop ? (rawThumb || rawPic) : undefined;
       const remark = cleanText(it.vod_remarks || "");
       out.push({
         vodId: String(it.vod_id),
         title: title,
         poster: pic || null,
+        backdrop: backdrop,
         remark: remark || null,
         year: parseYear(it.vod_year),
+        kind: defaultKind || inferKind(it.type_name) || null,
       });
     }
     return out;
@@ -141,25 +154,50 @@
 
       const seen = Object.create(null);
       const featured = [];
-      function pushUnique(list) {
-        const mapped = mapVods(list);
+      const sections = [];
+      function pushUnique(list, options) {
+        const mapped = mapVods(list, options);
         for (var k = 0; k < mapped.length; k++) {
           const item = mapped[k];
           if (seen[item.vodId]) continue;
           seen[item.vodId] = true;
           featured.push(item);
         }
+        return mapped;
       }
-      pushUnique(tjData.cai);
-      pushUnique(tjData.loop);
+
+      pushUnique(tjData.loop, { isBanner: true });
+
+      const caiItems = pushUnique(tjData.cai, {});
+      if (caiItems.length > 0) {
+        sections.push({
+          id: "cai",
+          title: "猜你喜欢",
+          items: caiItems,
+        });
+      }
+
       const typeVods = Array.isArray(tjData.type_vod) ? tjData.type_vod : [];
       for (var t = 0; t < typeVods.length; t++) {
-        pushUnique(typeVods[t] && typeVods[t].vod);
+        const blk = typeVods[t];
+        if (!blk) continue;
+        const typeIdNum = Number(blk.type_id);
+        const typeName = cleanText(blk.type_name || "");
+        if ((Number.isFinite(typeIdNum) && typeIdNum < 0) || typeName === "广告") continue;
+        const blockItems = pushUnique(blk.vod, { kind: inferKind(typeName) });
+        if (blockItems.length > 0 && typeName) {
+          sections.push({
+            id: "type_" + String(blk.type_id != null ? blk.type_id : t),
+            title: typeName,
+            items: blockItems,
+          });
+        }
       }
 
       return {
         categories: categories,
         featured: featured.slice(0, 48),
+        sections: sections,
       };
     },
 

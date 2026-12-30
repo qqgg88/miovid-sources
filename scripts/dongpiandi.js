@@ -25,6 +25,7 @@
 
   let memorySecret = "";
   let memoryCookie = "";
+  let shortDramaCursors = Object.create(null);
 
   function baseOf(config) {
     const raw = String((config && config.baseUrl) || DEFAULT_BASE)
@@ -394,10 +395,16 @@
       if (s && s !== "0" && s !== "0.0") rating = s;
     }
 
+    const synopsisRaw = w.description || w.summary || w.tagline;
+    const subtitle = synopsisRaw
+      ? Host.text.stripHtml(Host.text.htmlUnescape(String(synopsisRaw))).replace(/\s+/g, " ").trim().slice(0, 140)
+      : "";
+
     const yr = Number(w.year);
     return {
       vodId: String(id),
       title,
+      subtitle: subtitle || undefined,
       poster: poster || undefined,
       backdrop: backdrop || undefined,
       remark: w.remarks
@@ -420,7 +427,6 @@
         name: "类型",
         defaultValue: "",
         options: [
-          { value: "", label: "全部" },
           { value: "剧情", label: "剧情" },
           { value: "喜剧", label: "喜剧" },
           { value: "动作", label: "动作" },
@@ -441,15 +447,13 @@
         name: "地区",
         defaultValue: "",
         options: [
-          { value: "", label: "全部" },
           { value: "中国大陆", label: "中国大陆" },
           { value: "中国香港", label: "中国香港" },
           { value: "中国台湾", label: "中国台湾" },
           { value: "美国", label: "美国" },
-          { value: "日本", label: "日本" },
           { value: "韩国", label: "韩国" },
+          { value: "日本", label: "日本" },
           { value: "英国", label: "英国" },
-          { value: "法国", label: "法国" },
           { value: "泰国", label: "泰国" },
         ],
       },
@@ -458,7 +462,6 @@
         name: "年份",
         defaultValue: "",
         options: [
-          { value: "", label: "全部" },
           { value: "2026", label: "2026" },
           { value: "2025", label: "2025" },
           { value: "2024", label: "2024" },
@@ -473,10 +476,54 @@
         name: "排序",
         defaultValue: "",
         options: [
-          { value: "", label: "默认" },
-          { value: "trending", label: "本周热门" },
-          { value: "latest", label: "最新上线" },
-          { value: "rating", label: "高分优先" },
+          { value: "trending", label: "热播" },
+          { value: "heat_desc", label: "最热" },
+          { value: "updated_desc", label: "最新更新" },
+          { value: "year_desc", label: "年份" },
+        ],
+      },
+    ];
+  }
+
+  function buildShortDramaFilters() {
+    return [
+      {
+        key: "sort",
+        name: "排序",
+        defaultValue: "",
+        options: [
+          { value: "latest", label: "最新短剧" },
+          { value: "trending", label: "热播短剧" },
+        ],
+      },
+    ];
+  }
+
+  function buildCalendarFilters() {
+    return [
+      {
+        key: "day",
+        name: "星期",
+        defaultValue: "",
+        options: [
+          { value: "周一", label: "周一" },
+          { value: "周二", label: "周二" },
+          { value: "周三", label: "周三" },
+          { value: "周四", label: "周四" },
+          { value: "周五", label: "周五" },
+          { value: "周六", label: "周六" },
+          { value: "周日", label: "周日" },
+        ],
+      },
+      {
+        key: "kind",
+        name: "分类",
+        defaultValue: "",
+        options: [
+          { value: "series", label: "剧集" },
+          { value: "anime", label: "动漫" },
+          { value: "variety", label: "综艺" },
+          { value: "movie", label: "电影" },
         ],
       },
     ];
@@ -509,35 +556,161 @@
         { id: "series", name: "剧集", filters },
         { id: "anime", name: "动漫", filters },
         { id: "variety", name: "综艺", filters },
-        { id: "short_drama", name: "短剧", filters },
+        { id: "short_drama", name: "短剧", filters: buildShortDramaFilters() },
+        { id: "calendar", name: "追剧表", filters: buildCalendarFilters() },
       ];
 
       const seen = Object.create(null);
       const featured = [];
+      const outSections = [];
       const sections = Array.isArray(data.sections) ? data.sections : [];
       for (let i = 0; i < sections.length; i++) {
-        const cards = Array.isArray(sections[i] && sections[i].cards) ? sections[i].cards : [];
+        const sec = sections[i];
+        const cards = Array.isArray(sec && sec.cards) ? sec.cards : [];
+        const secItems = [];
+        const secSeen = Object.create(null);
         for (let j = 0; j < cards.length; j++) {
           const mapped = mapCard(base, cards[j]);
-          if (!mapped || seen[mapped.vodId]) continue;
-          seen[mapped.vodId] = true;
-          featured.push(mapped);
-          if (featured.length >= 24) break;
+          if (!mapped) continue;
+          if (!secSeen[mapped.vodId]) {
+            secSeen[mapped.vodId] = true;
+            secItems.push(mapped);
+          }
+          if (!seen[mapped.vodId] && featured.length < 24) {
+            seen[mapped.vodId] = true;
+            featured.push(mapped);
+          }
         }
-        if (featured.length >= 24) break;
+        const secTitle = String((sec && sec.title) || "").trim();
+        if (secTitle && secItems.length > 0) {
+          outSections.push({
+            id: String((sec && sec.id) || "sec_" + i),
+            title: secTitle,
+            subtitle: sec && sec.subtitle ? String(sec.subtitle).trim() : undefined,
+            items: secItems,
+          });
+        }
       }
-      return { categories, featured };
+      return { categories, featured, sections: outSections };
     },
 
     async category({ categoryId, page, filters, config }) {
       const base = baseOf(config);
       const pg = Math.max(1, Number(page || 1));
       const f = filters || {};
+      const catId = normFilterVal(categoryId);
+
+      if (catId === "calendar") {
+        if (pg > 1) return { items: [], page: pg, hasMore: false };
+        const cleanKind = normFilterVal(f.kind);
+        const cleanDay = normFilterVal(f.day);
+        const pq = "/v1/watch-calendar" + buildQuery([["kind", cleanKind]]);
+        const raw = await apiJson(base, "GET", pq);
+        const days = Array.isArray(raw && raw.days) ? raw.days : [];
+        const groupOrder = ["series", "anime", "variety", "movie", "short_drama"];
+        const items = [];
+        const seen = Object.create(null);
+        for (let i = 0; i < days.length; i++) {
+          const d = days[i] || {};
+          const dayLabel = String(d.weekday_label || d.label || d.day || d.date || "").trim();
+          if (cleanDay && dayLabel.indexOf(cleanDay) < 0) continue;
+          const pushList = (list) => {
+            if (!Array.isArray(list)) return;
+            for (let j = 0; j < list.length; j++) {
+              const mapped = mapCard(base, list[j]);
+              if (!mapped) continue;
+              if (cleanKind && mapped.kind && mapped.kind !== cleanKind) continue;
+              if (seen[mapped.vodId]) continue;
+              seen[mapped.vodId] = true;
+              if (dayLabel) {
+                mapped.remark = mapped.remark ? `${dayLabel} · ${mapped.remark}` : dayLabel;
+              }
+              items.push(mapped);
+            }
+          };
+          const beforeCount = items.length;
+          pushList(d.cards);
+          pushList(d.items);
+          if (items.length === beforeCount && d.groups && typeof d.groups === "object") {
+            const keys = Object.keys(d.groups);
+            const ordered = [];
+            for (let k = 0; k < groupOrder.length; k++) {
+              if (Object.prototype.hasOwnProperty.call(d.groups, groupOrder[k])) {
+                ordered.push(groupOrder[k]);
+              }
+            }
+            const extra = keys.filter((k) => ordered.indexOf(k) < 0).sort();
+            for (let k = 0; k < extra.length; k++) ordered.push(extra[k]);
+            for (let k = 0; k < ordered.length; k++) {
+              const gk = ordered[k];
+              if (cleanKind && gk !== cleanKind) continue;
+              const grp = d.groups[gk];
+              if (!grp || typeof grp !== "object") continue;
+              pushList(grp.preview);
+              pushList(grp.cards);
+            }
+          }
+        }
+        return { items, page: 1, totalPages: 1, hasMore: false };
+      }
+
+      if (catId === "short_drama") {
+        const sdSort = normFilterVal(f.sort) || "latest";
+        if (pg === 1) {
+          shortDramaCursors[sdSort] = [];
+        }
+        const curList = shortDramaCursors[sdSort] || [];
+        const cursor = pg > 1 ? curList[pg - 2] || "" : "";
+        if (pg > 1 && !cursor) {
+          return { items: [], page: pg, hasMore: false };
+        }
+        try {
+          const pq =
+            "/v1/short-drama/feed" +
+            buildQuery([
+              ["sort", sdSort],
+              ["limit", "24"],
+              ["cursor", cursor],
+            ]);
+          const raw = await apiJson(base, "GET", pq);
+          const list = Array.isArray(raw && raw.items) ? raw.items : [];
+          const items = [];
+          const seen = Object.create(null);
+          for (let i = 0; i < list.length; i++) {
+            const elem = list[i];
+            if (!elem || typeof elem !== "object") continue;
+            const srcCard =
+              elem.card && (elem.card.id || elem.card.variant_id || elem.card.title)
+                ? elem.card
+                : elem;
+            const mapped = mapCard(base, srcCard);
+            if (!mapped || seen[mapped.vodId]) continue;
+            seen[mapped.vodId] = true;
+            mapped.kind = "short_drama";
+            items.push(mapped);
+          }
+          const nextCursor = String((raw && raw.next_cursor) || "").trim();
+          const hasMore =
+            typeof (raw && raw.has_more) === "boolean"
+              ? raw.has_more && Boolean(nextCursor)
+              : Boolean(nextCursor);
+          if (nextCursor) {
+            if (!shortDramaCursors[sdSort]) shortDramaCursors[sdSort] = [];
+            shortDramaCursors[sdSort][pg - 1] = nextCursor;
+          }
+          if (items.length > 0 || pg > 1) {
+            return { items, page: pg, hasMore };
+          }
+        } catch (_) {
+          if (pg > 1) return { items: [], page: pg, hasMore: false };
+        }
+      }
+
       const sortVal = normFilterVal(f.sort);
       const pairs = [
         ["page", String(pg)],
         ["limit", "24"],
-        ["kind", normFilterVal(categoryId)],
+        ["kind", catId],
         ["genre", normFilterVal(f.genre)],
         ["area", normFilterVal(f.area)],
         ["year", normFilterVal(f.year)],
@@ -547,7 +720,7 @@
       const pq = "/v1/browse/catalog" + buildQuery(pairs);
       const raw = await apiJson(base, "GET", pq);
       const cards = Array.isArray(raw.cards) ? raw.cards : [];
-      const isShortDramaCat = normFilterVal(categoryId) === "short_drama";
+      const isShortDramaCat = catId === "short_drama";
       const items = [];
       for (let i = 0; i < cards.length; i++) {
         const mapped = mapCard(base, cards[i]);

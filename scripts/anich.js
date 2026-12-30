@@ -99,33 +99,64 @@
     Host.raise("NETWORK_ERROR", lastErr);
   }
 
+  async function getRecommendData(timeoutSec) {
+    const cacheKey = "anich:recommend:sections";
+    const cached = Host.cache.get(cacheKey);
+    if (cached && Array.isArray(cached.items) && Array.isArray(cached.sections)) {
+      return cached;
+    }
+    const items = [];
+    const sections = [];
+    const seen = Object.create(null);
+    const res = await requestAnich("/bangumi/recommend?nsfw=false&res=true", "text", timeoutSec);
+    const data = res.json();
+    const blocks = Array.isArray(data && data.data) ? data.data : Array.isArray(data) ? data : [];
+    blocks.forEach((blk, idx) => {
+      const list = Array.isArray(blk && blk.list) ? blk.list : Array.isArray(blk) ? blk : [];
+      const secItems = [];
+      const secSeen = Object.create(null);
+      list.forEach((it) => {
+        const vodId = it && it.id != null ? String(it.id) : "";
+        if (!vodId) return;
+        const mapped = {
+          vodId,
+          title: String(it.title || it.name || "").trim(),
+          poster: it.image || it.cover || undefined,
+          remark: it.tagline || undefined,
+          kind: "anime",
+        };
+        if (!mapped.title) return;
+        if (!secSeen[vodId]) {
+          secSeen[vodId] = true;
+          secItems.push(mapped);
+        }
+        if (!seen[vodId]) {
+          seen[vodId] = true;
+          items.push(mapped);
+        }
+      });
+      if (secItems.length > 0) {
+        const secTitle = String((blk && (blk.title || blk.name)) || "推荐番剧").trim();
+        sections.push({ id: "rec_" + idx, title: secTitle, items: secItems });
+      }
+    });
+    const payload = { items, sections };
+    if (items.length > 0) Host.cache.set(cacheKey, payload, 60);
+    return payload;
+  }
+
   async function getCategoryPool(catId, timeoutSec) {
+    if (catId === "recommend") {
+      const rec = await getRecommendData(timeoutSec);
+      return rec.items;
+    }
     const cacheKey = "anich:cat:" + catId;
     const cached = Host.cache.get(cacheKey);
     if (Array.isArray(cached)) return cached;
 
     const out = [];
     const seen = Object.create(null);
-    if (catId === "recommend") {
-      const res = await requestAnich("/bangumi/recommend?nsfw=false&res=true", "text", timeoutSec);
-      const data = res.json();
-      const blocks = Array.isArray(data && data.data) ? data.data : Array.isArray(data) ? data : [];
-      blocks.forEach((blk) => {
-        const list = Array.isArray(blk && blk.list) ? blk.list : Array.isArray(blk) ? blk : [];
-        list.forEach((it) => {
-          const vodId = it && it.id != null ? String(it.id) : "";
-          if (!vodId || seen[vodId]) return;
-          seen[vodId] = true;
-          out.push({
-            vodId,
-            title: String(it.title || it.name || "").trim(),
-            poster: it.image || it.cover || undefined,
-            remark: it.tagline || undefined,
-            kind: "anime",
-          });
-        });
-      });
-    } else if (catId === "latest") {
+    if (catId === "latest") {
       const res = await requestAnich("/bangumi/latest?nsfw=false&res=true", "bytes", timeoutSec);
       const root = decodeFields(new Uint8Array(res.bytes || []));
       (root[1] || []).forEach((chunk) => {
@@ -198,8 +229,15 @@
 
   globalThis.MioVidVod = {
     async home() {
-      const list = await getCategoryPool("recommend", 12);
-      const featured = list.length > 0 ? list.slice(0, 30) : (await getCategoryPool("latest", 12)).slice(0, 30);
+      const rec = await getRecommendData(12);
+      if (rec.items.length > 0) {
+        return {
+          categories: CATEGORIES,
+          featured: rec.items.slice(0, 30),
+          sections: rec.sections,
+        };
+      }
+      const featured = (await getCategoryPool("latest", 12)).slice(0, 30);
       return { categories: CATEGORIES, featured };
     },
 
