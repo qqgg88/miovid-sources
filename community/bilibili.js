@@ -819,21 +819,27 @@
           const entry = list[i];
           const modAuth = (entry.modules && entry.modules.module_author) || {};
           const modDyn = (entry.modules && entry.modules.module_dynamic) || {};
-          const arc = modDyn.major && modDyn.major.archive;
-          const pgc = modDyn.major && modDyn.major.pgc;
+          const orig = entry.orig || {};
+          const origAuth = (orig.modules && orig.modules.module_author) || {};
+          const origDyn = (orig.modules && orig.modules.module_dynamic) || {};
+          const arc = (modDyn.major && modDyn.major.archive) || (origDyn.major && origDyn.major.archive);
+          const pgc = (modDyn.major && modDyn.major.pgc) || (origDyn.major && origDyn.major.pgc);
+          const isOrig = !(modDyn.major && (modDyn.major.archive || modDyn.major.pgc));
+          const cardAuth = isOrig && origAuth.name ? origAuth : modAuth;
           if (arc && arc.bvid) {
             items.push({
               id: String(arc.bvid),
               kind: "video",
+              aid: arc.aid ? String(arc.aid) : "",
               title: cleanText(arc.title || ""),
               cover: coverUrl(arc.cover || ""),
               durationText: String(arc.duration_text || ""),
-              authorId: String(modAuth.mid || ""),
-              authorName: cleanText(modAuth.name || ""),
-              authorAvatar: avatarUrl(modAuth.face || ""),
+              authorId: String(cardAuth.mid || ""),
+              authorName: cleanText(cardAuth.name || ""),
+              authorAvatar: avatarUrl(cardAuth.face || ""),
               viewText: (arc.stat && arc.stat.play) || "",
               danmakuText: (arc.stat && arc.stat.danmaku) || "",
-              timeText: cleanText(modAuth.pub_time || ""),
+              timeText: cleanText(modAuth.pub_time || cardAuth.pub_time || ""),
             });
           } else if (pgc && pgc.epid) {
             items.push({
@@ -842,8 +848,8 @@
               title: cleanText(pgc.title || ""),
               cover: posterUrl(pgc.cover || ""),
               badge: cleanText((pgc.badge && pgc.badge.text) || "番剧"),
-              authorName: cleanText(modAuth.name || ""),
-              timeText: cleanText(modAuth.pub_time || ""),
+              authorName: cleanText(cardAuth.name || ""),
+              timeText: cleanText(modAuth.pub_time || cardAuth.pub_time || ""),
             });
           }
         }
@@ -1667,7 +1673,8 @@
       let dashResp = {};
       let mp4Resp = {};
       if (mode === "pgc") {
-        const q = { cid: cid, qn: "120", fnval: "4048", fourk: "1", try_look: "1" };
+        const q = { cid: cid, qn: "120", fnver: "0", fnval: "4048", fourk: "1" };
+        if (!auth.loggedIn) q.try_look = "1";
         if (epId) q.ep_id = epId;
         if (aid) q.avid = aid;
         dashResp = await apiGet("https://api.bilibili.com/pgc/player/web/playurl", q);
@@ -1684,7 +1691,8 @@
           mp4Resp = await apiGet("https://api.bilibili.com/pgc/player/web/playurl", Object.assign({}, q, { qn: "64", fnval: "1" }));
         }
       } else {
-        const ugcBase = { avid: aid, cid: cid, qn: "127", fnval: "4048", fourk: "1", try_look: "1" };
+        const ugcBase = { avid: aid, cid: cid, qn: "127", fnver: "0", fnval: "4048", fourk: "1" };
+        if (!auth.loggedIn) ugcBase.try_look = "1";
         const dashParams = await wbiSign(ugcBase);
         const cookie = await ensureCookie();
         const hdrs = { "User-Agent": UA, Referer: REFERER, Origin: ORIGIN, Cookie: cookie };
@@ -2036,6 +2044,7 @@
           items.push({
             id: String(arc.bvid),
             kind: "video",
+            aid: arc.aid ? String(arc.aid) : "",
             title: cleanText(arc.title || ""),
             cover: coverUrl(arc.cover || ""),
             durationText: String(arc.duration_text || ""),
