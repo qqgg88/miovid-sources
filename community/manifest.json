@@ -1,0 +1,53 @@
+{
+  "schema": "miovid.manifest/v1",
+  "id": "qqgg88-miovid-community",
+  "name": "MioVid 视频社区扩展",
+  "author": "qqgg88",
+  "homepage": "https://github.com/qqgg88/miovid-sources",
+  "ttlSec": 21600,
+  "requiredPermissions": ["network:public", "auth:session"],
+  "mirrors": [
+    "https://gh-proxy.org/{url}",
+    "https://gh-proxy.com/{url}"
+  ],
+  "items": [
+    {
+      "id": "bilibili-community",
+      "name": "哔哩哔哩",
+      "driver": "script_js",
+      "capabilities": ["community"],
+      "requiredPermissions": ["network:public", "auth:session"],
+      "source": {
+        "url": "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/community/bilibili.js",
+        "urls": [
+          "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/community/bilibili.js",
+          "https://cdn.jsdelivr.net/gh/qqgg88/miovid-sources@main/community/bilibili.js"
+        ],
+        "format": "js",
+        "version": "1.0.0",
+        "apiVersion": 1
+      },
+      "meta": {
+        "icon": "https://www.bilibili.com/favicon.ico",
+        "tags": ["社区", "弹幕", "DASH", "离线缓存", "共享登录"],
+        "geoHint": "CN",
+        "nsfw": false,
+        "enabledByDefault": true
+      },
+      "network": {
+        "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "headers": {
+          "Referer": "https://www.bilibili.com/",
+          "Origin": "https://www.bilibili.com"
+        },
+        "timeoutMs": 15000
+      },
+      "auth": {
+        "mode": "optional",
+        "slots": ["platform:bilibili"],
+        "cookieDomains": [".bilibili.com"],
+        "hint": "自动复用直播模式中的哔哩哔哩登录态"
+      }
+    }
+  ]
+}
