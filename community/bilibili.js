@@ -545,10 +545,19 @@
 
   async function fetchCurrentUser(force) {
     const auth = getAuthMeta();
-    if (!auth.loggedIn) return { loggedIn: false };
+    if (!auth.loggedIn) {
+      Host.cache.del(NAV_CACHE_KEY);
+      return { loggedIn: false };
+    }
     if (!force) {
       const cached = Host.cache.get(NAV_CACHE_KEY);
-      if (cached && cached.loggedIn) return cached;
+      if (
+        cached &&
+        cached.loggedIn &&
+        (!auth.uid || String(cached.uid || "") === String(auth.uid))
+      ) {
+        return cached;
+      }
     }
     try {
       const nav = await apiGet("https://api.bilibili.com/x/web-interface/nav");

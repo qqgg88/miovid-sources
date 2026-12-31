@@ -964,6 +964,65 @@ async function probeItem(item, defaultTimeoutMs, classifyGeo = false, probeMedia
         const message = mediaError ? mediaError : (playback ? "OK" : "频道列表为空或未返回流地址");
         return { ...base, status, durationMs: Date.now() - start, categories, featured, message };
       }
+      const isCommunityCap = Array.isArray(item.capabilities) && item.capabilities.includes("community");
+      if (isCommunityCap && ctx.MioVidCommunity) {
+        const comm = ctx.MioVidCommunity;
+        const chRes = typeof comm.channels === "function" ? await comm.channels() : {};
+        const channels = Array.isArray(chRes?.channels) ? chRes.channels : [];
+        const categories = channels.length;
+        const firstCh = channels.find((c) => !c?.requiresAuth && c?.kind !== "authors") || channels[0];
+        const feedRes = firstCh && typeof comm.feed === "function"
+          ? await comm.feed({ channelId: firstCh.id, page: 1 })
+          : {};
+        const feedItems = Array.isArray(feedRes?.items) ? feedRes.items : [];
+        const featured = feedItems.length;
+        const firstItem = feedItems[0];
+        let playback = "";
+        let playHeaders = item.network?.headers;
+        let playUa = item.network?.userAgent;
+        if (firstItem && typeof comm.detail === "function") {
+          const detail = await comm.detail({ id: firstItem.id, kind: firstItem.kind || "video" });
+          const ep = Array.isArray(detail?.episodes) ? detail.episodes[0] : null;
+          if (ep && typeof comm.play === "function") {
+            const played = await comm.play({
+              id: detail?.id || firstItem.id,
+              episodeId: ep?.id || "",
+              playData: String(ep?.playData || ""),
+            });
+            const streamObj = Array.isArray(played?.streams) ? played.streams[0] : played;
+            playback = String(streamObj?.videoUrl || streamObj?.url || "");
+            if (streamObj?.headers && typeof streamObj.headers === "object") {
+              playHeaders = { ...(playHeaders || {}), ...streamObj.headers };
+            }
+            if (streamObj?.userAgent) playUa = streamObj.userAgent;
+          }
+        }
+        let mediaError = null;
+        if (probeMedia && playback && /^https?:\/\//i.test(playback)) {
+          const probe = await probeStreamMedia(playback, playHeaders, playUa, defaultTimeoutMs);
+          if (!probe.ok) {
+            mediaError = `视频流探测失败 (${probe.kind}): ${probe.error}`;
+          }
+        }
+        const status = mediaError
+          ? "broken"
+          : categories > 0 && featured > 0 && playback
+            ? "ok"
+            : categories > 0
+              ? "warn"
+              : "broken";
+        const message = mediaError
+          ? mediaError
+          : categories > 0 && featured > 0 && playback
+            ? "OK"
+            : featured > 0
+              ? "列表可解析，但未获取到可播放视频流"
+              : categories > 0
+                ? "仅返回频道，列表为空"
+                : "channels 返回为空";
+        const result = { ...base, status, durationMs: Date.now() - start, categories, featured, message };
+        return await maybeClassifyGeoBlocked(item, result, telemetry, classifyGeo, null);
+      }
       const driver = ctx.MioVidVod;
       if (!driver || typeof driver.home !== "function") {
         throw new Error("MioVidVod.home is missing");

@@ -1567,43 +1567,68 @@
       }
     },
     {
-      "id": "bilibili-js",
+      "id": "bilibili-community",
       "name": "哔哩哔哩",
       "driver": "script_js",
       "capabilities": [
-        "vod"
+        "community"
+      ],
+      "requiredPermissions": [
+        "network:public",
+        "auth:session"
       ],
       "source": {
-        "url": "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/scripts/bilibili.js",
+        "url": "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/community/bilibili.js",
         "urls": [
-          "https://cdn.jsdelivr.net/gh/qqgg88/miovid-sources@main/scripts/bilibili.js"
+          "https://raw.githubusercontent.com/qqgg88/miovid-sources/main/community/bilibili.js",
+          "https://cdn.jsdelivr.net/gh/qqgg88/miovid-sources@main/community/bilibili.js"
         ],
         "format": "js",
-        "version": "1.0.2"
+        "version": "1.0.2",
+        "apiVersion": 1
       },
       "meta": {
+        "icon": "https://www.bilibili.com/favicon.ico",
         "tags": [
-          "番剧",
-          "动漫",
-          "综合",
-          "筛选",
-          "原生态JS"
+          "社区",
+          "弹幕",
+          "DASH",
+          "离线缓存",
+          "共享登录"
         ],
         "geoHint": "CN",
         "nsfw": false,
         "enabledByDefault": true
       },
-      "rateLimit": {
-        "maxConcurrent": 6,
-        "minIntervalMs": 50
+      "network": {
+        "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "headers": {
+          "Referer": "https://www.bilibili.com/",
+          "Origin": "https://www.bilibili.com"
+        },
+        "timeoutMs": 15000
       },
-      "vod": {
-        "searchable": true,
-        "quickSearch": true,
-        "filterable": true
-      },
-      "playback": {
-        "relay": "auto"
+      "auth": {
+        "mode": "optional",
+        "methods": [
+          "webview",
+          "cookie"
+        ],
+        "slots": [
+          "platform:bilibili"
+        ],
+        "loginUrl": "https://passport.bilibili.com/login",
+        "cookieDomains": [
+          ".bilibili.com",
+          "www.bilibili.com",
+          "api.bilibili.com"
+        ],
+        "cookieNames": [
+          "SESSDATA",
+          "bili_jct",
+          "DedeUserID"
+        ],
+        "hint": "登录哔哩哔哩账号（与直播模式自动共享同一份登录态）"
       }
     },
     {

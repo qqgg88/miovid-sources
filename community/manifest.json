@@ -24,7 +24,7 @@
           "https://cdn.jsdelivr.net/gh/qqgg88/miovid-sources@main/community/bilibili.js"
         ],
         "format": "js",
-        "version": "1.0.0",
+        "version": "1.0.2",
         "apiVersion": 1
       },
       "meta": {
@@ -44,9 +44,25 @@
       },
       "auth": {
         "mode": "optional",
-        "slots": ["platform:bilibili"],
-        "cookieDomains": [".bilibili.com"],
-        "hint": "自动复用直播模式中的哔哩哔哩登录态"
+        "methods": [
+          "webview",
+          "cookie"
+        ],
+        "slots": [
+          "platform:bilibili"
+        ],
+        "loginUrl": "https://passport.bilibili.com/login",
+        "cookieDomains": [
+          ".bilibili.com",
+          "www.bilibili.com",
+          "api.bilibili.com"
+        ],
+        "cookieNames": [
+          "SESSDATA",
+          "bili_jct",
+          "DedeUserID"
+        ],
+        "hint": "登录哔哩哔哩账号（与直播模式自动共享同一份登录态）"
       }
     }
   ]
