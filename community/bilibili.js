@@ -13,6 +13,13 @@
   const BUVID_CACHE_TTL_SEC = 86400;
   const AUTHOR_META_TTL_SEC = 300;
   const FAV_FOLDERS_TTL_SEC = 180;
+  const SPACE_DM_PARAMS = {
+    dm_img_list: "[]",
+    dm_img_str: "V2ViR0wgMS4wIChPcGVuR0wgRVMgMi4wIENocm9taXVtKQ",
+    dm_cover_img_str:
+      "QU5HTEUgKEdvb2dsZSwgVnVsa2FuIDEuMy4wIChTd2lmdFNoYWRlciBEZXZpY2UgKFN1Ynplcm8pICgweDAwMDBDMERFKSwgU3dpZnRTaGFkZXIgZHJpdmVyKUdvb2dsZSBJbmMuIChHb29nbGUp",
+    dm_img_inter: '{"ds":[],"wh":[0,0,0],"of":[0,0,0]}',
+  };
 
   const MIXIN_KEY_ENC_TAB = [
     46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
@@ -208,7 +215,19 @@
   }
 
   function fmtTime(ts) {
-    const n = parseInt(ts || 0, 10);
+    let n = 0;
+    if (typeof ts === "string") {
+      const s = ts.trim();
+      if (!s) return "";
+      if (/^\d{4}-\d{1,2}-\d{1,2}/.test(s)) {
+        const parsed = Date.parse(s.replace(" ", "T"));
+        n = isFinite(parsed) ? Math.floor(parsed / 1000) : 0;
+      } else {
+        n = parseInt(s, 10) || 0;
+      }
+    } else {
+      n = parseInt(ts || 0, 10) || 0;
+    }
     if (!n || n <= 0) return "";
     const diff = Math.floor(Date.now() / 1000) - n;
     if (diff < 60) return "刚刚";
@@ -317,7 +336,7 @@
     return js && typeof js === "object" ? js : { code: -1 };
   }
 
-  async function apiPostForm(url, form) {
+  async function apiPostForm(url, form, queryParams) {
     const cookie = await ensureCookie();
     const headers = {
       "User-Agent": UA,
@@ -332,13 +351,25 @@
         return encodeURIComponent(k) + "=" + encodeURIComponent(String(form[k]));
       })
       .join("&");
-    const resp = await Host.http.post(url, {
-      body: body,
+    const resp = await Host.http.post(url, body, {
+      params: queryParams || undefined,
       headers: headers,
       timeout: 12,
     });
     if (!resp || !resp.ok) return { code: -1, message: "HTTP " + ((resp && resp.status) || 0) };
     return resp.json() || { code: -1 };
+  }
+
+  function postActionResult(js) {
+    if (!js || typeof js !== "object") return { ok: false, message: "响应解析失败" };
+    if (js.code === -101 || js.code === -111) {
+      return {
+        ok: false,
+        needLogin: true,
+        message: js.message || "登录态已失效，请重新登录",
+      };
+    }
+    return { ok: js.code === 0, message: js.message || "" };
   }
 
   function extractWbiKeyFromUrl(u) {
@@ -389,15 +420,64 @@
     return out;
   }
 
-  async function wbiGet(url, params) {
+  async function wbiGet(url, params, extraHeaders) {
     const signed = await wbiSign(params);
-    const js = await apiGet(url, signed);
+    const js = await apiGet(url, signed, extraHeaders);
     if (js && js.code === -352) {
       Host.cache.del(WBI_CACHE_KEY);
       const resigned = await wbiSign(params);
-      return apiGet(url, resigned);
+      return apiGet(url, resigned, extraHeaders);
     }
     return js;
+  }
+
+  function fmtYmd(d) {
+    const y = d.getFullYear();
+    const m = d.getMonth() + 1;
+    const day = d.getDate();
+    return String(y) + (m < 10 ? "0" + m : String(m)) + (day < 10 ? "0" + day : String(day));
+  }
+
+  function mapReplyItem(r, aid, forcePinned) {
+    const m = r.member || {};
+    const c = r.content || {};
+    const pics = Array.isArray(c.pictures)
+      ? c.pictures.map(function (pic) { return absHttps(pic.img_src || ""); }).filter(Boolean)
+      : [];
+    return {
+      id: String(r.rpid_str || r.rpid || ""),
+      rpid: String(r.rpid_str || r.rpid || ""),
+      oid: aid,
+      authorId: String(m.mid || ""),
+      authorName: cleanText(m.uname || ""),
+      authorAvatar: absHttps(m.avatar || ""),
+      text: String(c.message || "").replace(/<br\s*\/?>/gi, "\n").trim(),
+      likeText: fmtCount(r.like || 0),
+      liked: Boolean(r.action === 1),
+      upLiked: Boolean(r.up_action && r.up_action.like),
+      pinned: Boolean(forcePinned || r.is_top),
+      timeText: fmtTime(r.ctime || 0),
+      replyCount: parseInt(r.rcount || 0, 10) || 0,
+      pictures: pics,
+      previewReplies: Array.isArray(r.replies)
+        ? r.replies.slice(0, 2).map(function (sub) {
+            return {
+              id: String(sub.rpid_str || sub.rpid || ""),
+              rpid: String(sub.rpid_str || sub.rpid || ""),
+              oid: aid,
+              authorId: String((sub.member && sub.member.mid) || ""),
+              authorName: cleanText((sub.member && sub.member.uname) || ""),
+              authorAvatar: absHttps((sub.member && sub.member.avatar) || ""),
+              text: String((sub.content && sub.content.message) || "").trim(),
+              likeText: fmtCount(sub.like || 0),
+              liked: Boolean(sub.action === 1),
+              timeText: fmtTime(sub.ctime || 0),
+              replyCount: 0,
+              pictures: [],
+            };
+          })
+        : [],
+    };
   }
 
   function mapVideoCard(it, opts) {
@@ -405,7 +485,7 @@
     const bvid = String(
       it.bvid || (it.history && it.history.bvid) || (it.param && String(it.param).startsWith("BV") ? it.param : "") || ""
     ).trim();
-    const aid = String(it.aid || it.id || (it.history && it.history.oid) || "").trim();
+    const aid = String((opts && opts.aid) || it.aid || it.id || (it.history && it.history.oid) || "").trim();
     const id = bvid || (aid ? "av" + aid : "");
     if (!id) return null;
     const title = cleanText(it.title || "");
@@ -416,7 +496,10 @@
     const durText = fmtDur(dur);
     const reasonRaw = (opts && opts.badge) || (it.rcmd_reason && it.rcmd_reason.content) || "";
     const reasonClean = cleanText(reasonRaw);
-    const badgeText = reasonClean && reasonClean.length <= 8 ? reasonClean : "";
+    let badgeText = reasonClean && reasonClean.length <= 8 ? reasonClean : "";
+    if (!badgeText && (Number(it.attr || 0) === 9 || title === "已失效视频")) {
+      badgeText = "已失效";
+    }
     const card = {
       id: id,
       kind: "video",
@@ -433,6 +516,15 @@
       timeText: fmtTime(it.pubdate || it.created || it.view_at || it.fav_time || 0),
       badge: badgeText,
     };
+    if (opts && opts.favId) {
+      card.favId = String(opts.favId);
+    }
+    if (opts && opts.removable !== undefined) {
+      card.removable = Boolean(opts.removable);
+    }
+    if (opts && opts.historyKey) {
+      card.historyKey = String(opts.historyKey);
+    }
     if (opts && opts.resumePositionSec > 0) {
       card.resumePositionSec = Math.floor(opts.resumePositionSec);
     }
@@ -521,21 +613,25 @@
     let s = String(raw || "").trim();
     if (!s) return null;
     if (/b23\.tv\//i.test(s)) {
-      const urlMatch = s.match(/https?:\/\/b23\.tv\/[A-Za-z0-9]+/i);
+      const urlMatch = s.match(/https?:\/\/b23\.tv\/[A-Za-z0-9_-]+/i);
       if (urlMatch) {
         const resolved = await resolveShortUrl(urlMatch[0]);
         if (resolved) s = resolved;
       }
     }
+    const cleaned = s.replace(/[?#].*$/, "");
     const bv = s.match(/\b(BV[0-9A-Za-z]{10})\b/);
     if (bv) return { kind: "video", id: bv[1] };
-    const av = s.match(/^(?:av|AV)(\d+)$/) || s.match(/bilibili\.com\/video\/av(\d+)/i);
+    const av =
+      cleaned.match(/^(?:av|AV)(\d+)$/) ||
+      cleaned.match(/bilibili\.com\/video\/av(\d+)/i) ||
+      s.match(/[?&](?:aid|av)=(\d+)/i);
     if (av) return { kind: "video", id: "av" + av[1] };
-    const ss = s.match(/^(?:ss|SS)(\d+)$/) || s.match(/bangumi\/play\/ss(\d+)/i);
+    const ss = cleaned.match(/^(?:ss|SS)(\d+)$/) || cleaned.match(/bangumi\/play\/ss(\d+)/i);
     if (ss) return { kind: "video", id: "pgc:ss" + ss[1] };
-    const ep = s.match(/^(?:ep|EP)(\d+)$/) || s.match(/bangumi\/play\/ep(\d+)/i);
+    const ep = cleaned.match(/^(?:ep|EP)(\d+)$/) || cleaned.match(/bangumi\/play\/ep(\d+)/i);
     if (ep) return { kind: "video", id: "pgc:ep" + ep[1] };
-    const uid = s.match(/^(?:uid|UID)[:：\s]*(\d+)$/) || s.match(/space\.bilibili\.com\/(\d+)/i);
+    const uid = cleaned.match(/^(?:uid|UID)[:：\s]*(\d+)$/) || cleaned.match(/space\.bilibili\.com\/(\d+)/i);
     if (uid) return { kind: "author", id: uid[1] };
     return null;
   }
@@ -828,39 +924,73 @@
         }
         let items = [];
         let hasMore = false;
-        if (sort === "hot" || sort === "view" || sort === "danmaku") {
+        if (childRid !== parentRid) {
+          const now = new Date();
+          const fromDate = new Date(now.getTime() - 7 * 86400000);
+          const js = await apiGet("https://s.search.bilibili.com/cate/search", {
+            main_ver: "v3",
+            search_type: "video",
+            view_type: "hot_rank",
+            copy_right: "-1",
+            cate_id: childRid,
+            page: String(page),
+            pagesize: "20",
+            order: sort === "new" ? "pubdate" : sort === "danmaku" ? "dm" : "click",
+            time_from: fmtYmd(fromDate),
+            time_to: fmtYmd(now),
+          });
+          const resList = Array.isArray(js.result) ? js.result : [];
+          items = resList.map(function (it) { return mapVideoCard(it); }).filter(Boolean);
+          hasMore = items.length >= 16;
+          if (items.length === 0 && page === 1) {
+            const reg = await apiGet("https://api.bilibili.com/x/web-interface/ranking/region", {
+              rid: childRid,
+              day: "3",
+            });
+            const regList = Array.isArray(reg.data) ? reg.data : [];
+            items = regList.map(function (it) { return mapVideoCard(it); }).filter(Boolean);
+            hasMore = false;
+          }
+        } else if (sort === "new") {
+          const nl = await apiGet("https://api.bilibili.com/x/web-interface/newlist", {
+            rid: childRid,
+            ps: "20",
+            pn: String(page),
+          });
+          items = ((nl.data && nl.data.archives) || []).map(function (it) { return mapVideoCard(it); }).filter(Boolean);
+          hasMore = items.length >= 16;
+        } else {
           const js = await apiGet("https://api.bilibili.com/x/web-interface/ranking/v2", {
             rid: childRid,
             type: "all",
           });
           const raw = (js.data && js.data.list) || [];
-          const sorted = raw.slice();
-          if (sort === "view") {
-            sorted.sort(function (a, b) { return ((b.stat && b.stat.view) || 0) - ((a.stat && a.stat.view) || 0); });
-          } else if (sort === "danmaku") {
-            sorted.sort(function (a, b) { return ((b.stat && b.stat.danmaku) || 0) - ((a.stat && a.stat.danmaku) || 0); });
-          }
-          items = sorted.map(function (it, idx) {
-            return mapVideoCard(it, sort === "hot" ? { badge: "TOP " + (idx + 1) } : undefined);
-          }).filter(Boolean);
-          hasMore = false;
-          if (items.length === 0) {
-            const dyn = await apiGet("https://api.bilibili.com/x/web-interface/dynamic/region", {
+          if (Array.isArray(raw) && raw.length > 0) {
+            const sorted = raw.slice();
+            if (sort === "view") {
+              sorted.sort(function (a, b) { return ((b.stat && b.stat.view) || 0) - ((a.stat && a.stat.view) || 0); });
+            } else if (sort === "danmaku") {
+              sorted.sort(function (a, b) { return ((b.stat && b.stat.danmaku) || 0) - ((a.stat && a.stat.danmaku) || 0); });
+            }
+            items = sorted.map(function (it, idx) {
+              return mapVideoCard(it, sort === "hot" ? { badge: "TOP " + (idx + 1) } : undefined);
+            }).filter(Boolean);
+            hasMore = false;
+          } else {
+            const nl = await apiGet("https://api.bilibili.com/x/web-interface/newlist", {
               rid: childRid,
               ps: "20",
               pn: String(page),
             });
-            items = ((dyn.data && dyn.data.archives) || []).map(function (it) { return mapVideoCard(it); }).filter(Boolean);
-            hasMore = items.length >= 16;
+            const archives = ((nl.data && nl.data.archives) || []).slice();
+            if (sort === "view") {
+              archives.sort(function (a, b) { return ((b.stat && b.stat.view) || 0) - ((a.stat && a.stat.view) || 0); });
+            } else if (sort === "danmaku") {
+              archives.sort(function (a, b) { return ((b.stat && b.stat.danmaku) || 0) - ((a.stat && a.stat.danmaku) || 0); });
+            }
+            items = archives.map(function (it) { return mapVideoCard(it); }).filter(Boolean);
+            hasMore = archives.length >= 16;
           }
-        } else {
-          const dyn = await apiGet("https://api.bilibili.com/x/web-interface/dynamic/region", {
-            rid: childRid,
-            ps: "20",
-            pn: String(page),
-          });
-          items = ((dyn.data && dyn.data.archives) || []).map(function (it) { return mapVideoCard(it); }).filter(Boolean);
-          hasMore = items.length >= 16;
         }
         return { items: items, hasMore: hasMore, nextCursor: String(page + 1), filterGroups: filterGroups };
       }
@@ -970,6 +1100,7 @@
           items.push({
             id: id,
             kind: isPgc ? "bangumi" : "video",
+            aid: isPgc ? "" : String(hist.oid || ""),
             title: cleanText(h.title || ""),
             cover: coverUrl(h.cover || (Array.isArray(h.covers) ? h.covers[0] : "") || ""),
             durationText: fmtDur(dur),
@@ -989,7 +1120,7 @@
         const c = (js.data && js.data.cursor) || {};
         const hasMore = kw
           ? Boolean(raw.length >= 15)
-          : Boolean(c.max && c.view_at && raw.length >= 10);
+          : Boolean(c.max && c.view_at && raw.length > 0);
         return {
           items: items,
           hasMore: hasMore,
@@ -1026,7 +1157,7 @@
               {
                 url: "https://api.bilibili.com/x/v3/fav/folder/collected/list",
                 method: "GET",
-                params: { up_mid: uid, pn: "1", ps: "20", platform: "web" },
+                params: { up_mid: uid, pn: "1", ps: "50", platform: "web" },
                 headers: { "User-Agent": UA, Referer: REFERER, Cookie: cookie },
                 timeout: 10,
               },
@@ -1045,7 +1176,7 @@
                 return { id: prefix + String(f.id), name: "[订阅] " + cleanText(f.title || "合集") + " (" + (f.media_count || 0) + ")" };
               })
             );
-          defaultMediaId = created.length > 0 ? String(created[0].id) : "";
+          defaultMediaId = created.length > 0 ? String(created[0].id) : (subTabs.length > 0 ? subTabs[0].id : "");
           try {
             Host.cache.set(favCacheKey, { subTabs: subTabs, defaultMediaId: defaultMediaId }, FAV_FOLDERS_TTL_SEC);
           } catch (_) {}
@@ -1251,6 +1382,7 @@
           search_type: tab === "ft" ? "media_ft" : "media_bangumi",
           keyword: kw,
           page: String(page),
+          web_location: "1550101",
         });
         const res = (js.data && js.data.result) || [];
         const items = res.map(mapBangumiCard).filter(Boolean);
@@ -1292,9 +1424,13 @@
         const js = await apiGet("https://api.bilibili.com/pgc/view/web/season", q);
         const r = js.result || js.data || {};
         if (!r.season_id) Host.raise("NOT_FOUND", "番剧信息加载失败");
-        const eps = (Array.isArray(r.episodes) ? r.episodes : []).map(function (ep, idx) {
+        const rawEps = Array.isArray(r.episodes) ? r.episodes : [];
+        const firstEp = rawEps.length > 0 ? rawEps[0] : null;
+        const eps = rawEps.map(function (ep, idx) {
           return {
             episodeId: String(ep.cid || ep.id || idx),
+            aid: ep.aid ? String(ep.aid) : "",
+            bvid: ep.bvid ? String(ep.bvid) : "",
             name: cleanText(ep.long_title ? ep.title + " " + ep.long_title : ep.title || "第" + (idx + 1) + "话"),
             index: idx,
             playData: "pgc|" + (ep.aid || 0) + "|" + (ep.cid || 0) + "|" + (ep.id || 0) + "|" + (ep.bvid || ""),
@@ -1308,8 +1444,8 @@
         return {
           id: "pgc:ss" + r.season_id,
           kind: "bangumi",
-          aid: "",
-          bvid: "",
+          aid: firstEp && firstEp.aid ? String(firstEp.aid) : "",
+          bvid: firstEp && firstEp.bvid ? String(firstEp.bvid) : "",
           cid: eps.length > 0 ? String(eps[0].episodeId) : "",
           seasonId: String(r.season_id),
           title: cleanText(r.title || ""),
@@ -1324,7 +1460,7 @@
           related: related,
           shareUrl: "https://www.bilibili.com/bangumi/play/ss" + r.season_id,
           supportsDanmakuSend: true,
-          supportsCommentPost: false,
+          supportsCommentPost: Boolean(firstEp && firstEp.aid),
           supportsAiSummary: false,
           bangumiFollowed: Boolean(r.user_status && r.user_status.follow === 1),
           actions: {
@@ -1535,12 +1671,21 @@
         if (epId) q.ep_id = epId;
         if (aid) q.avid = aid;
         dashResp = await apiGet("https://api.bilibili.com/pgc/player/web/playurl", q);
-        const pgcDashVideos = (((dashResp.data || dashResp.result || {}).dash || {}).video) || [];
+        let pgcDashVideos = (((dashResp.result && dashResp.result.video_info) || dashResp.data || dashResp.result || {}).dash || {}).video || [];
+        if (!Array.isArray(pgcDashVideos) || pgcDashVideos.length === 0) {
+          const v2Resp = await apiGet("https://api.bilibili.com/pgc/player/web/v2/playurl", q);
+          const v2Videos = (((v2Resp.result && v2Resp.result.video_info) || v2Resp.data || v2Resp.result || {}).dash || {}).video || [];
+          if (Array.isArray(v2Videos) && v2Videos.length > 0) {
+            dashResp = v2Resp;
+            pgcDashVideos = v2Videos;
+          }
+        }
         if (!Array.isArray(pgcDashVideos) || pgcDashVideos.length === 0) {
           mp4Resp = await apiGet("https://api.bilibili.com/pgc/player/web/playurl", Object.assign({}, q, { qn: "64", fnval: "1" }));
         }
       } else {
-        const dashParams = await wbiSign({ avid: aid, cid: cid, qn: "127", fnval: "4048", fourk: "1", try_look: "1" });
+        const ugcBase = { avid: aid, cid: cid, qn: "127", fnval: "4048", fourk: "1", try_look: "1" };
+        const dashParams = await wbiSign(ugcBase);
         const cookie = await ensureCookie();
         const hdrs = { "User-Agent": UA, Referer: REFERER, Origin: ORIGIN, Cookie: cookie };
         const reqs = [
@@ -1551,6 +1696,10 @@
         }
         const batch = await Host.http.batch(reqs, reqs.length);
         if (batch[0] && batch[0].ok && batch[0].response) dashResp = batch[0].response.json() || {};
+        if (dashResp && dashResp.code === -352) {
+          Host.cache.del(WBI_CACHE_KEY);
+          dashResp = await wbiGet("https://api.bilibili.com/x/player/wbi/playurl", ugcBase);
+        }
         if (!playerInfoData && batch[1] && batch[1].ok && batch[1].response) {
           const parsedPinfo = batch[1].response.json() || {};
           playerInfoData = parsedPinfo.data || null;
@@ -1570,10 +1719,17 @@
       const seen = Object.create(null);
 
       // DASH dual-track (high quality + backup CDNs for native Rust failover)
-      const dashRoot = (dashResp.data || dashResp.result || {});
+      const dashRoot = (dashResp.result && dashResp.result.video_info) || dashResp.data || dashResp.result || {};
       const dash = dashRoot.dash || {};
       const videos = Array.isArray(dash.video) ? dash.video : [];
-      const audios = (Array.isArray(dash.audio) ? dash.audio : []).slice().sort(function (a, b) {
+      let audioCandidates = Array.isArray(dash.audio) ? dash.audio.slice() : [];
+      if (audioCandidates.length === 0 && dash.flac && dash.flac.audio) {
+        audioCandidates = [dash.flac.audio];
+      }
+      if (audioCandidates.length === 0 && dash.dolby && Array.isArray(dash.dolby.audio)) {
+        audioCandidates = dash.dolby.audio.slice();
+      }
+      const audios = audioCandidates.sort(function (a, b) {
         return (parseInt(b.bandwidth || 0, 10) || 0) - (parseInt(a.bandwidth || 0, 10) || 0);
       });
       const bestAudio = audios.length > 0 ? pickDashUrls(audios[0]) : { primary: "", backups: [] };
@@ -1587,7 +1743,7 @@
       for (let i = 0; i < sortedV.length; i++) {
         const v = sortedV[i];
         const vu = pickDashUrls(v);
-        if (!vu.primary || !bestAudio.primary || seen[vu.primary]) continue;
+        if (!vu.primary || seen[vu.primary]) continue;
         const qn = parseInt(v.id || 0, 10);
         const codec = CODEC_MAP[parseInt(v.codecid || 0, 10)] || null;
         const qKey = qn + "|" + (codec || "");
@@ -1595,17 +1751,29 @@
         seenQ[qKey] = true;
         seen[vu.primary] = true;
         const qm = QN_MAP[qn] || { label: (v.height || qn) + "P", quality: parseInt(v.height || 0, 10) || null };
-        streams.push({
-          label: qm.label + (codec ? " " + codec.toUpperCase() : ""),
-          quality: qm.quality,
-          codec: codec,
-          videoUrl: vu.primary,
-          audioUrl: bestAudio.primary,
-          backupVideoUrls: vu.backups,
-          backupAudioUrls: bestAudio.backups,
-          userAgent: UA,
-          headers: playHeaders,
-        });
+        if (bestAudio.primary) {
+          streams.push({
+            label: qm.label + (codec ? " " + codec.toUpperCase() : ""),
+            quality: qm.quality,
+            codec: codec,
+            videoUrl: vu.primary,
+            audioUrl: bestAudio.primary,
+            backupVideoUrls: vu.backups,
+            backupAudioUrls: bestAudio.backups,
+            userAgent: UA,
+            headers: playHeaders,
+          });
+        } else {
+          streams.push({
+            label: qm.label + (codec ? " " + codec.toUpperCase() : ""),
+            quality: qm.quality,
+            codec: codec,
+            url: vu.primary,
+            backupUrls: vu.backups,
+            userAgent: UA,
+            headers: playHeaders,
+          });
+        }
       }
 
       // Muxed MP4 fallback (only fetched when DASH returned no video streams)
@@ -1686,6 +1854,7 @@
       if (!/^\d+$/.test(aid)) return { items: [], hasMore: false };
 
       let js;
+      let usedLegacy = false;
       if (rootId) {
         js = await apiGet("https://api.bilibili.com/x/v2/reply/reply", {
           type: "1",
@@ -1695,14 +1864,17 @@
           ps: "20",
         });
       } else {
+        const offsetVal = (!cursor || cursor === "0") ? "" : cursor;
         js = await wbiGet("https://api.bilibili.com/x/v2/reply/wbi/main", {
           type: "1",
           oid: aid,
           mode: sort,
-          next: cursor,
-          ps: "20",
+          plat: "1",
+          web_location: "1315875",
+          pagination_str: JSON.stringify({ offset: offsetVal }),
         });
         if (!js.data || !js.data.replies) {
+          usedLegacy = true;
           js = await apiGet("https://api.bilibili.com/x/v2/reply", {
             type: "1",
             oid: aid,
@@ -1717,55 +1889,19 @@
       const replies = upperTop
         ? [upperTop].concat(rawReplies.filter(function (r) { return String(r.rpid_str || r.rpid) !== String(upperTop.rpid_str || upperTop.rpid); }))
         : rawReplies;
-      const mapReply = function (r, forcePinned) {
-        const m = r.member || {};
-        const c = r.content || {};
-        const pics = Array.isArray(c.pictures)
-          ? c.pictures.map(function (pic) { return absHttps(pic.img_src || ""); }).filter(Boolean)
-          : [];
-        return {
-          id: String(r.rpid_str || r.rpid || ""),
-          rpid: String(r.rpid_str || r.rpid || ""),
-          oid: aid,
-          authorId: String(m.mid || ""),
-          authorName: cleanText(m.uname || ""),
-          authorAvatar: absHttps(m.avatar || ""),
-          text: String(c.message || "").replace(/<br\s*\/?>/gi, "\n").trim(),
-          likeText: fmtCount(r.like || 0),
-          liked: Boolean(r.action === 1),
-          upLiked: Boolean(r.up_action && r.up_action.like),
-          pinned: Boolean(forcePinned || r.is_top),
-          timeText: fmtTime(r.ctime || 0),
-          replyCount: parseInt(r.rcount || 0, 10) || 0,
-          pictures: pics,
-          previewReplies: Array.isArray(r.replies)
-            ? r.replies.slice(0, 2).map(function (sub) {
-                return {
-                  id: String(sub.rpid_str || sub.rpid || ""),
-                  rpid: String(sub.rpid_str || sub.rpid || ""),
-                  oid: aid,
-                  authorId: String((sub.member && sub.member.mid) || ""),
-                  authorName: cleanText((sub.member && sub.member.uname) || ""),
-                  authorAvatar: absHttps((sub.member && sub.member.avatar) || ""),
-                  text: String((sub.content && sub.content.message) || "").trim(),
-                  likeText: fmtCount(sub.like || 0),
-                  liked: Boolean(sub.action === 1),
-                  timeText: fmtTime(sub.ctime || 0),
-                  replyCount: 0,
-                  pictures: [],
-                };
-              })
-            : [],
-        };
-      };
       const c = (js.data && js.data.cursor) || {};
+      const nextOffset = (c.pagination_reply && c.pagination_reply.next_offset)
+        ? String(c.pagination_reply.next_offset)
+        : "";
       const hasMore = rootId
         ? replies.length >= 20
-        : Boolean(c.is_end === false && c.next);
+        : usedLegacy
+          ? replies.length >= 20
+          : Boolean(c.is_end === false && (nextOffset || c.next));
       return {
-        items: replies.map(function (r, idx) { return mapReply(r, Boolean(upperTop && idx === 0)); }),
+        items: replies.map(function (r, idx) { return mapReplyItem(r, aid, Boolean(upperTop && idx === 0)); }),
         hasMore: hasMore,
-        nextCursor: rootId ? String(page + 1) : String(c.next || page + 1),
+        nextCursor: (rootId || usedLegacy) ? String(page + 1) : (nextOffset || (c.next ? String(c.next) : "")),
       };
     },
 
@@ -1785,17 +1921,42 @@
       if (!authorMeta || typeof authorMeta !== "object" || !authorMeta.id) {
         const cookie = await ensureCookie();
         const hdrs = { "User-Agent": UA, Referer: "https://space.bilibili.com/" + mid, Cookie: cookie };
+        const accParams = Object.assign({ mid: mid, web_location: "1550101" }, SPACE_DM_PARAMS);
         const reqs = [
-          { url: "https://api.bilibili.com/x/space/wbi/acc/info", method: "GET", params: await wbiSign({ mid: mid, web_location: "1550101" }), headers: hdrs, timeout: 10 },
+          { url: "https://api.bilibili.com/x/space/wbi/acc/info", method: "GET", params: await wbiSign(accParams), headers: hdrs, timeout: 10 },
           { url: "https://api.bilibili.com/x/relation/stat", method: "GET", params: { vmid: mid }, headers: hdrs, timeout: 8 },
         ];
         if (auth.loggedIn) {
           reqs.push({ url: "https://api.bilibili.com/x/relation", method: "GET", params: { fid: mid }, headers: hdrs, timeout: 8 });
         }
         const baseResps = await Host.http.batch(reqs, reqs.length);
-        const infoData = ((baseResps[0] && baseResps[0].ok && baseResps[0].response && baseResps[0].response.json()) || {}).data || {};
-        const statData = ((baseResps[1] && baseResps[1].ok && baseResps[1].response && baseResps[1].response.json()) || {}).data || {};
+        let infoData = ((baseResps[0] && baseResps[0].ok && baseResps[0].response && baseResps[0].response.json()) || {}).data || {};
+        let statData = ((baseResps[1] && baseResps[1].ok && baseResps[1].response && baseResps[1].response.json()) || {}).data || {};
         const relData = baseResps[2] && baseResps[2].ok && baseResps[2].response ? ((baseResps[2].response.json() || {}).data || {}) : {};
+        let archiveCount = 0;
+
+        if (!infoData.name) {
+          try {
+            const cardJs = await apiGet(
+              "https://api.bilibili.com/x/web-interface/card",
+              { mid: mid, photo: "true" },
+              { Referer: "https://space.bilibili.com/" + mid }
+            );
+            const cd = (cardJs && cardJs.data) || {};
+            const cInfo = cd.card || {};
+            if (cInfo.name) {
+              infoData = {
+                name: cInfo.name,
+                face: cInfo.face || infoData.face,
+                sign: cInfo.sign || infoData.sign,
+              };
+            }
+            if (!statData.follower && cd.follower !== undefined) {
+              statData = Object.assign({}, statData, { follower: cd.follower });
+            }
+            if (cd.archive_count) archiveCount = parseInt(cd.archive_count, 10) || 0;
+          } catch (_) {}
+        }
 
         authorMeta = {
           id: mid,
@@ -1803,7 +1964,7 @@
           avatar: avatarUrl(infoData.face || ""),
           bio: cleanText(infoData.sign || ""),
           fansText: fmtCount(statData.follower || 0) + " 粉丝",
-          videosText: "",
+          videosText: archiveCount > 0 ? archiveCount + " 视频" : "",
           followed: Boolean(relData.attribute === 2 || relData.attribute === 6),
         };
         if (infoData.name || statData.follower !== undefined) {
@@ -1862,6 +2023,7 @@
         const js = await apiGet("https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space", {
           host_mid: mid,
           offset: String(p.cursor || ""),
+          features: "itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote",
         });
         const list = (js.data && js.data.items) || [];
         const items = [];
@@ -1892,23 +2054,25 @@
         };
       }
 
-      const arcParams = {
-        mid: mid,
-        order: order,
-        pn: String(page),
-        ps: "20",
-        platform: "web",
-        special_type: "",
-        web_location: "1550101",
-        dm_img_list: "[]",
-        dm_img_str: "V2ViR0wgMS4wIChPcGVuR0wgRVMgMi4wIENocm9taXVtKQ",
-        dm_cover_img_str:
-          "QU5HTEUgKEdvb2dsZSwgVnVsa2FuIDEuMy4wIChTd2lmdFNoYWRlciBEZXZpY2UgKFN1Ynplcm8pICgweDAwMDBDMERFKSwgU3dpZnRTaGFkZXIgZHJpdmVyKUdvb2dsZSBJbmMuIChHb29nbGUp",
-        dm_img_inter: '{"ds":[],"wh":[0,0,0],"of":[0,0,0]}',
-      };
+      const arcParams = Object.assign(
+        {
+          mid: mid,
+          order: order,
+          pn: String(page),
+          ps: "20",
+          platform: "web",
+          special_type: "",
+          web_location: "1550101",
+        },
+        SPACE_DM_PARAMS
+      );
       if (tid && tid !== "0") arcParams.tid = tid;
       if (kw) arcParams.keyword = kw;
-      const arcResp = await wbiGet("https://api.bilibili.com/x/space/wbi/arc/search", arcParams);
+      const arcResp = await wbiGet(
+        "https://api.bilibili.com/x/space/wbi/arc/search",
+        arcParams,
+        { Referer: "https://space.bilibili.com/" + mid + "/video" }
+      );
       const arcData = (arcResp && arcResp.data) || {};
       const vlist = (arcData.list && arcData.list.vlist) || [];
       let items = vlist
@@ -1936,6 +2100,7 @@
         const dynJs = await apiGet("https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space", {
           host_mid: mid,
           offset: "",
+          features: "itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote",
         });
         const dynList = (dynJs && dynJs.data && dynJs.data.items) || [];
         const dynItems = [];
@@ -2038,6 +2203,16 @@
           cid: cid,
           up_mid: upMid,
         });
+        if (!js || js.code !== 0) {
+          return { ok: false, message: (js && js.message) || "获取 AI 总结失败" };
+        }
+        const dCode = js.data && typeof js.data.code === "number" ? js.data.code : 0;
+        if (dCode === -1) {
+          return { ok: false, message: "该视频暂不支持 AI 总结" };
+        }
+        if (dCode === 1) {
+          return { ok: false, message: "该视频暂无可总结的语音内容" };
+        }
         const model = (js.data && js.data.model_result) || {};
         const summary = cleanText(model.summary || "");
         const outline = (Array.isArray(model.outline) ? model.outline : []).map(function (o) {
@@ -2111,7 +2286,7 @@
           privacy: p.isPrivate ? "1" : "0",
           csrf: auth.csrf,
         });
-        if (js.code !== 0) return { ok: false, message: js.message || "创建失败" };
+        if (js.code !== 0) return postActionResult(js);
         try {
           if (auth.uid) Host.cache.del("bili_comm:fav_folders:" + auth.uid);
         } catch (_) {}
@@ -2135,9 +2310,9 @@
         if (!cid || !text) return { ok: false, message: "弹幕内容不能为空" };
         const colorHex = String(p.color || "#FFFFFF").replace(/^#/, "");
         const colorInt = parseInt(colorHex, 16) || 16777215;
-        const dmMode = parseInt(p.mode || 1, 10);
+        const dmMode = (p.mode === undefined || p.mode === null || p.mode === "") ? 0 : parseInt(p.mode, 10);
         const biliMode = dmMode === 1 ? 5 : dmMode === 2 ? 4 : 1;
-        const js = await apiPostForm("https://api.bilibili.com/x/v2/dm/post", {
+        const form = {
           type: "1",
           oid: cid,
           msg: text,
@@ -2149,8 +2324,11 @@
           mode: String(biliMode),
           rnd: String(Date.now() * 1000),
           csrf: auth.csrf,
-        });
-        return { ok: js.code === 0, message: js.message || "" };
+        };
+        if (p.bvid) form.bvid = String(p.bvid);
+        const wbiQuery = await wbiSign({ web_location: "1315873" });
+        const js = await apiPostForm("https://api.bilibili.com/x/v2/dm/post", form, wbiQuery);
+        return postActionResult(js);
       }
       if (action === "postComment") {
         const text = String(p.text || "").trim();
@@ -2159,7 +2337,11 @@
         if (p.rootId) form.root = String(p.rootId);
         if (p.parentId) form.parent = String(p.parentId);
         const js = await apiPostForm("https://api.bilibili.com/x/v2/reply/add", form);
-        return { ok: js.code === 0, message: js.message || "" };
+        const out = postActionResult(js);
+        if (out.ok && js.data && js.data.reply) {
+          out.reply = mapReplyItem(js.data.reply, aid, false);
+        }
+        return out;
       }
       if (action === "likeComment") {
         const rpid = String(p.rpid || "").trim();
@@ -2171,7 +2353,7 @@
           action: p.active ? "1" : "0",
           csrf: auth.csrf,
         });
-        return { ok: js.code === 0, message: js.message || "" };
+        return postActionResult(js);
       }
       if (action === "deleteHistory") {
         const kid = String(p.historyKey || "").trim();
@@ -2180,20 +2362,20 @@
           kid: kid,
           csrf: auth.csrf,
         });
-        return { ok: js.code === 0, message: js.message || "" };
+        return postActionResult(js);
       }
       if (action === "removeWatchlater") {
         const js = await apiPostForm("https://api.bilibili.com/x/v2/history/toview/del", {
           aid: aid,
           csrf: auth.csrf,
         });
-        return { ok: js.code === 0, message: js.message || "" };
+        return postActionResult(js);
       }
       if (action === "clearWatchlater") {
         const js = await apiPostForm("https://api.bilibili.com/x/v2/history/toview/clear", {
           csrf: auth.csrf,
         });
-        return { ok: js.code === 0, message: js.message || "" };
+        return postActionResult(js);
       }
       if (action === "unfavorite") {
         const fid = String(p.folderId || "").trim();
@@ -2204,7 +2386,12 @@
           del_media_ids: fid,
           csrf: auth.csrf,
         });
-        return { ok: js.code === 0, message: js.message || "" };
+        if (js && js.code === 0 && auth.uid) {
+          try {
+            Host.cache.del("bili_comm:fav_folders:" + auth.uid);
+          } catch (_) {}
+        }
+        return postActionResult(js);
       }
       if (action === "followBangumi") {
         const sid = String(p.seasonId || "").trim();
@@ -2213,7 +2400,7 @@
           ? "https://api.bilibili.com/pgc/web/follow/add"
           : "https://api.bilibili.com/pgc/web/follow/del";
         const js = await apiPostForm(url, { season_id: sid, csrf: auth.csrf });
-        return { ok: js.code === 0, message: js.message || "" };
+        return postActionResult(js);
       }
       if (action === "like") {
         const active = Boolean(p.active);
@@ -2222,7 +2409,10 @@
           like: active ? "1" : "2",
           csrf: auth.csrf,
         });
-        return { ok: js.code === 0, message: js.message || "" };
+        if (js && js.code === 65006 && active) {
+          return { ok: true, message: js.message || "" };
+        }
+        return postActionResult(js);
       }
       if (action === "coin") {
         const mult = parseInt(p.multiply || 1, 10) === 2 ? 2 : 1;
@@ -2233,14 +2423,14 @@
           select_like: selectLike,
           csrf: auth.csrf,
         });
-        return { ok: js.code === 0, message: js.message || "" };
+        return postActionResult(js);
       }
       if (action === "triple") {
         const js = await apiPostForm("https://api.bilibili.com/x/web-interface/archive/like/triple", {
           aid: aid,
           csrf: auth.csrf,
         });
-        return { ok: js.code === 0, message: js.message || "" };
+        return Object.assign(postActionResult(js), { data: (js && js.data) || null });
       }
       if (action === "favorite") {
         const form = {
@@ -2251,14 +2441,19 @@
         if (p.addFolderIds && p.addFolderIds.length > 0) form.add_media_ids = p.addFolderIds.join(",");
         if (p.delFolderIds && p.delFolderIds.length > 0) form.del_media_ids = p.delFolderIds.join(",");
         const js = await apiPostForm("https://api.bilibili.com/x/v3/fav/resource/deal", form);
-        return { ok: js.code === 0, message: js.message || "" };
+        if (js && js.code === 0 && auth.uid) {
+          try {
+            Host.cache.del("bili_comm:fav_folders:" + auth.uid);
+          } catch (_) {}
+        }
+        return postActionResult(js);
       }
       if (action === "watchlater") {
         const url = p.remove
           ? "https://api.bilibili.com/x/v2/history/toview/del"
           : "https://api.bilibili.com/x/v2/history/toview/add";
         const js = await apiPostForm(url, { aid: aid, csrf: auth.csrf });
-        return { ok: js.code === 0, message: js.message || "" };
+        return postActionResult(js);
       }
       if (action === "follow") {
         const fid = String(p.authorId || p.fid || "").trim();
@@ -2273,7 +2468,7 @@
             Host.cache.del("bili_comm:author:" + fid);
           } catch (_) {}
         }
-        return { ok: js.code === 0, message: js.message || "" };
+        return postActionResult(js);
       }
       return { ok: false, message: "不支持的操作: " + action };
     },
@@ -2284,15 +2479,24 @@
       if (!auth.loggedIn || !auth.csrf) return { ok: false };
       const aid = String(p.aid || "").replace(/^av/i, "").trim();
       const cid = String(p.cid || p.episodeId || "").trim();
+      const epid = String(p.epid || p.epId || "").trim();
+      const seasonId = String(p.seasonId || p.sid || "").trim();
+      const isPgc = p.type === "4" || Boolean(epid || seasonId);
       const progress = Math.max(0, Math.floor(Number(p.progressSec || 0)));
       if (!/^\d+$/.test(aid) || !/^\d+$/.test(cid)) return { ok: false };
-      const js = await apiPostForm("https://api.bilibili.com/x/v2/history/report", {
+      const form = {
         aid: aid,
         cid: cid,
         progress: String(progress),
+        type: isPgc ? "4" : "3",
         csrf: auth.csrf,
-      });
-      return { ok: js.code === 0 };
+      };
+      if (isPgc) {
+        if (epid) form.epid = epid;
+        if (seasonId) form.sid = seasonId;
+      }
+      const js = await apiPostForm("https://api.bilibili.com/x/v2/history/report", form);
+      return postActionResult(js);
     },
   };
 })();
