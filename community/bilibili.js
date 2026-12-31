@@ -6,9 +6,13 @@
   const REFERER = "https://www.bilibili.com/";
   const ORIGIN = "https://www.bilibili.com";
   const SHARED_SLOT = "platform:bilibili";
-  const BUVID_CACHE_KEY = "bili_comm:buvid3";
+  const BUVID_CACHE_KEY = "bili_comm:buvid_fp";
   const WBI_CACHE_KEY = "bili_comm:wbi_keys";
   const NAV_CACHE_KEY = "bili_comm:nav_user";
+  const WBI_CACHE_TTL_SEC = 21600;
+  const BUVID_CACHE_TTL_SEC = 86400;
+  const AUTHOR_META_TTL_SEC = 300;
+  const FAV_FOLDERS_TTL_SEC = 180;
 
   const MIXIN_KEY_ENC_TAB = [
     46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
@@ -245,9 +249,15 @@
   async function ensureCookie() {
     const raw = getSharedCookieRaw();
     const jar = parseCookieMap(raw);
-    if (jar.SESSDATA && jar.buvid3) return raw;
-    let buvid3 = Host.cache.get(BUVID_CACHE_KEY);
-    if (!buvid3 && !jar.buvid3) {
+    const needB3 = !jar.buvid3;
+    const needB4 = !jar.buvid4;
+    const needBNut = !jar.b_nut;
+    if (!needB3 && !needB4 && !needBNut) return raw;
+    let fp = Host.cache.get(BUVID_CACHE_KEY);
+    if (typeof fp === "string") {
+      fp = { b3: fp, b4: "", bNut: "" };
+    }
+    if ((!fp || (!fp.b3 && needB3) || (!fp.b4 && needB4))) {
       try {
         const resp = await Host.http.get("https://api.bilibili.com/x/frontend/finger/spi", {
           headers: { "User-Agent": UA, Referer: REFERER },
@@ -255,16 +265,23 @@
         });
         if (resp && resp.ok) {
           const js = resp.json() || {};
-          if (js.data && js.data.b_3) {
-            buvid3 = String(js.data.b_3);
-            Host.cache.set(BUVID_CACHE_KEY, buvid3, 3600);
+          const d = js.data || {};
+          const b3 = d.b_3 ? String(d.b_3) : ((fp && fp.b3) || "");
+          const b4 = d.b_4 ? String(d.b_4) : ((fp && fp.b4) || "");
+          const bNut = (fp && fp.bNut) || String(Math.floor(Date.now() / 1000));
+          if (b3 || b4) {
+            fp = { b3: b3, b4: b4, bNut: bNut };
+            Host.cache.set(BUVID_CACHE_KEY, fp, BUVID_CACHE_TTL_SEC);
           }
         }
       } catch (_) {}
     }
-    if (!raw) return buvid3 ? "buvid3=" + buvid3 : "";
-    if (!jar.buvid3 && buvid3) return raw + "; buvid3=" + buvid3;
-    return raw;
+    const extras = [];
+    if (needB3 && fp && fp.b3) extras.push("buvid3=" + fp.b3);
+    if (needB4 && fp && fp.b4) extras.push("buvid4=" + fp.b4);
+    if (needBNut && fp && fp.bNut) extras.push("b_nut=" + fp.bNut);
+    if (extras.length === 0) return raw;
+    return raw ? raw + "; " + extras.join("; ") : extras.join("; ");
   }
 
   function getAuthMeta() {
@@ -349,7 +366,7 @@
     const subKey = extractWbiKeyFromUrl(wbi.sub_url);
     if (imgKey && subKey) {
       const keys = { imgKey: imgKey, subKey: subKey };
-      Host.cache.set(WBI_CACHE_KEY, keys, 1800);
+      Host.cache.set(WBI_CACHE_KEY, keys, WBI_CACHE_TTL_SEC);
       return keys;
     }
     return null;
@@ -374,7 +391,13 @@
 
   async function wbiGet(url, params) {
     const signed = await wbiSign(params);
-    return apiGet(url, signed);
+    const js = await apiGet(url, signed);
+    if (js && js.code === -352) {
+      Host.cache.del(WBI_CACHE_KEY);
+      const resigned = await wbiSign(params);
+      return apiGet(url, resigned);
+    }
+    return js;
   }
 
   function mapVideoCard(it, opts) {
@@ -577,7 +600,7 @@
               imgKey: extractWbiKeyFromUrl(d.wbi_img.img_url),
               subKey: extractWbiKeyFromUrl(d.wbi_img.sub_url),
             },
-            1800
+            WBI_CACHE_TTL_SEC
           );
         }
         Host.cache.set(NAV_CACHE_KEY, user, 300);
@@ -982,38 +1005,52 @@
         const kw = String(p.keyword || "").trim();
         const filters = p.filters || {};
         const order = String(filters.order || "mtime");
-        const batch = await Host.http.batch(
-          [
-            {
-              url: "https://api.bilibili.com/x/v3/fav/folder/created/list-all",
-              method: "GET",
-              params: { up_mid: uid },
-              headers: { "User-Agent": UA, Referer: REFERER, Cookie: await ensureCookie() },
-              timeout: 10,
-            },
-            {
-              url: "https://api.bilibili.com/x/v3/fav/folder/collected/list",
-              method: "GET",
-              params: { up_mid: uid, pn: "1", ps: "20", platform: "web" },
-              headers: { "User-Agent": UA, Referer: REFERER, Cookie: await ensureCookie() },
-              timeout: 10,
-            },
-          ],
-          2
-        );
-        const created = (((batch[0] && batch[0].ok && batch[0].response && batch[0].response.json()) || {}).data || {}).list || [];
-        const collected = (((batch[1] && batch[1].ok && batch[1].response && batch[1].response.json()) || {}).data || {}).list || [];
-        const subTabs = created
-          .map(function (f) {
-            return { id: String(f.id), name: cleanText(f.title || "收藏夹") + " (" + (f.media_count || 0) + ")" };
-          })
-          .concat(
-            collected.map(function (f) {
-              const prefix = Number(f.attr || 0) === 119 || String(f.type || "") === "21" ? "season:" : "col:";
-              return { id: prefix + String(f.id), name: "[订阅] " + cleanText(f.title || "合集") + " (" + (f.media_count || 0) + ")" };
-            })
+        const favCacheKey = "bili_comm:fav_folders:" + uid;
+        let cachedFolders = Host.cache.get(favCacheKey);
+        let subTabs;
+        let defaultMediaId = "";
+        if (cachedFolders && Array.isArray(cachedFolders.subTabs)) {
+          subTabs = cachedFolders.subTabs;
+          defaultMediaId = String(cachedFolders.defaultMediaId || "");
+        } else {
+          const cookie = await ensureCookie();
+          const batch = await Host.http.batch(
+            [
+              {
+                url: "https://api.bilibili.com/x/v3/fav/folder/created/list-all",
+                method: "GET",
+                params: { up_mid: uid },
+                headers: { "User-Agent": UA, Referer: REFERER, Cookie: cookie },
+                timeout: 10,
+              },
+              {
+                url: "https://api.bilibili.com/x/v3/fav/folder/collected/list",
+                method: "GET",
+                params: { up_mid: uid, pn: "1", ps: "20", platform: "web" },
+                headers: { "User-Agent": UA, Referer: REFERER, Cookie: cookie },
+                timeout: 10,
+              },
+            ],
+            2
           );
-        const mediaToken = subTab || (created.length > 0 ? String(created[0].id) : "");
+          const created = (((batch[0] && batch[0].ok && batch[0].response && batch[0].response.json()) || {}).data || {}).list || [];
+          const collected = (((batch[1] && batch[1].ok && batch[1].response && batch[1].response.json()) || {}).data || {}).list || [];
+          subTabs = created
+            .map(function (f) {
+              return { id: String(f.id), name: cleanText(f.title || "收藏夹") + " (" + (f.media_count || 0) + ")" };
+            })
+            .concat(
+              collected.map(function (f) {
+                const prefix = Number(f.attr || 0) === 119 || String(f.type || "") === "21" ? "season:" : "col:";
+                return { id: prefix + String(f.id), name: "[订阅] " + cleanText(f.title || "合集") + " (" + (f.media_count || 0) + ")" };
+              })
+            );
+          defaultMediaId = created.length > 0 ? String(created[0].id) : "";
+          try {
+            Host.cache.set(favCacheKey, { subTabs: subTabs, defaultMediaId: defaultMediaId }, FAV_FOLDERS_TTL_SEC);
+          } catch (_) {}
+        }
+        const mediaToken = subTab || defaultMediaId;
         if (!mediaToken) return { items: [], hasMore: false, subTabs: subTabs };
 
         let medias = [];
@@ -1386,24 +1423,31 @@
             method: "GET",
             params: await wbiSign({ bvid: bvid, cid: primaryCid }),
             headers: hdrs,
-            timeout: 5,
+            timeout: 2.5,
           },
           {
             url: "https://api.bilibili.com/x/player/online/total",
             method: "GET",
             params: { bvid: bvid, cid: primaryCid },
             headers: hdrs,
-            timeout: 4,
+            timeout: 2.5,
           },
         ];
         if (auth.loggedIn) {
-          reqs.push({ url: "https://api.bilibili.com/x/web-interface/archive/has/like", method: "GET", params: { aid: aid }, headers: hdrs, timeout: 6 });
-          reqs.push({ url: "https://api.bilibili.com/x/web-interface/archive/coins", method: "GET", params: { aid: aid }, headers: hdrs, timeout: 6 });
-          reqs.push({ url: "https://api.bilibili.com/x/v2/fav/video/favoured", method: "GET", params: { aid: aid }, headers: hdrs, timeout: 6 });
+          reqs.push({
+            url: "https://api.bilibili.com/x/web-interface/archive/relation",
+            method: "GET",
+            params: { bvid: bvid },
+            headers: hdrs,
+            timeout: 2.5,
+          });
         }
         const batch = await Host.http.batch(reqs, reqs.length);
         if (batch[0] && batch[0].ok && batch[0].response) {
           const pData = ((batch[0].response.json() || {}).data) || {};
+          try {
+            Host.cache.set("bili_comm:pinfo:" + primaryCid, pData, 120);
+          } catch (_) {}
           const vps = Array.isArray(pData.view_points) ? pData.view_points : [];
           for (let i = 0; i < vps.length; i++) {
             const vp = vps[i];
@@ -1420,16 +1464,12 @@
           const oData = ((batch[1].response.json() || {}).data) || {};
           if (oData.total) onlineText = String(oData.total).trim();
         }
-        if (auth.loggedIn) {
-          if (batch[2] && batch[2].ok && batch[2].response) {
-            actions.liked = ((batch[2].response.json() || {}).data || 0) === 1;
-          }
-          if (batch[3] && batch[3].ok && batch[3].response) {
-            actions.coined = parseInt((((batch[3].response.json() || {}).data || {}).multiply || 0), 10) || 0;
-          }
-          if (batch[4] && batch[4].ok && batch[4].response) {
-            actions.favorited = Boolean((((batch[4].response.json() || {}).data || {}).favoured));
-          }
+        if (auth.loggedIn && batch[2] && batch[2].ok && batch[2].response) {
+          const rel = ((batch[2].response.json() || {}).data) || {};
+          actions.liked = Boolean(rel.like);
+          actions.coined = parseInt(rel.coin || 0, 10) || 0;
+          actions.favorited = Boolean(rel.fav || rel.season_fav);
+          actions.watchlater = Boolean(rel.watch_later);
         }
       } catch (_) {}
 
@@ -1486,6 +1526,8 @@
       const playHeaders = { Referer: REFERER, Origin: ORIGIN, "User-Agent": UA };
       if (auth.cookie) playHeaders.Cookie = auth.cookie;
 
+      const cachedPinfo = Host.cache.get("bili_comm:pinfo:" + cid);
+      let playerInfoData = cachedPinfo && typeof cachedPinfo === "object" ? cachedPinfo : null;
       let dashResp = {};
       let mp4Resp = {};
       if (mode === "pgc") {
@@ -1493,22 +1535,35 @@
         if (epId) q.ep_id = epId;
         if (aid) q.avid = aid;
         dashResp = await apiGet("https://api.bilibili.com/pgc/player/web/playurl", q);
-        mp4Resp = await apiGet("https://api.bilibili.com/pgc/player/web/playurl", Object.assign({}, q, { qn: "64", fnval: "1" }));
+        const pgcDashVideos = (((dashResp.data || dashResp.result || {}).dash || {}).video) || [];
+        if (!Array.isArray(pgcDashVideos) || pgcDashVideos.length === 0) {
+          mp4Resp = await apiGet("https://api.bilibili.com/pgc/player/web/playurl", Object.assign({}, q, { qn: "64", fnval: "1" }));
+        }
       } else {
         const dashParams = await wbiSign({ avid: aid, cid: cid, qn: "127", fnval: "4048", fourk: "1", try_look: "1" });
         const cookie = await ensureCookie();
         const hdrs = { "User-Agent": UA, Referer: REFERER, Origin: ORIGIN, Cookie: cookie };
-        const batch = await Host.http.batch(
-          [
-            { url: "https://api.bilibili.com/x/player/wbi/playurl", method: "GET", params: dashParams, headers: hdrs, timeout: 12 },
-            { url: "https://api.bilibili.com/x/player/playurl", method: "GET", params: { avid: aid, cid: cid, qn: "64", fnval: "1", platform: "html5" }, headers: hdrs, timeout: 10 },
-            { url: "https://api.bilibili.com/x/player/wbi/v2", method: "GET", params: await wbiSign({ aid: aid, cid: cid }), headers: hdrs, timeout: 8 },
-          ],
-          3
-        );
+        const reqs = [
+          { url: "https://api.bilibili.com/x/player/wbi/playurl", method: "GET", params: dashParams, headers: hdrs, timeout: 10 },
+        ];
+        if (!playerInfoData) {
+          reqs.push({ url: "https://api.bilibili.com/x/player/wbi/v2", method: "GET", params: await wbiSign({ aid: aid, cid: cid }), headers: hdrs, timeout: 3 });
+        }
+        const batch = await Host.http.batch(reqs, reqs.length);
         if (batch[0] && batch[0].ok && batch[0].response) dashResp = batch[0].response.json() || {};
-        if (batch[1] && batch[1].ok && batch[1].response) mp4Resp = batch[1].response.json() || {};
-        var playerInfoResp = (batch[2] && batch[2].ok && batch[2].response) ? (batch[2].response.json() || {}) : {};
+        if (!playerInfoData && batch[1] && batch[1].ok && batch[1].response) {
+          const parsedPinfo = batch[1].response.json() || {};
+          playerInfoData = parsedPinfo.data || null;
+          if (playerInfoData) {
+            try {
+              Host.cache.set("bili_comm:pinfo:" + cid, playerInfoData, 120);
+            } catch (_) {}
+          }
+        }
+        const ugcDashVideos = (((dashResp.data || dashResp.result || {}).dash || {}).video) || [];
+        if (!Array.isArray(ugcDashVideos) || ugcDashVideos.length === 0) {
+          mp4Resp = await apiGet("https://api.bilibili.com/x/player/playurl", { avid: aid, cid: cid, qn: "64", fnval: "1", platform: "html5" });
+        }
       }
 
       const streams = [];
@@ -1553,7 +1608,7 @@
         });
       }
 
-      // Muxed MP4 fallback (great for offline cache single-file downloads too)
+      // Muxed MP4 fallback (only fetched when DASH returned no video streams)
       const mp4Data = mp4Resp.data || mp4Resp.result || {};
       const durl = Array.isArray(mp4Data.durl) ? mp4Data.durl : [];
       if (durl.length > 0 && durl[0].url) {
@@ -1576,24 +1631,39 @@
         Host.raise("NO_STREAM", "未获取到可播放的视频流，请确认登录态或视频权限 (" + bvid + ")");
       }
 
-      // Subtitles (CC / AI) converted inline to WebVTT
+      // Subtitles (CC / AI) fetched in parallel with short timeout so playback starts fast
       const subtitles = [];
       try {
-        const subList = (playerInfoResp && playerInfoResp.data && playerInfoResp.data.subtitle && playerInfoResp.data.subtitle.subtitles) || [];
+        const subList = (playerInfoData && playerInfoData.subtitle && playerInfoData.subtitle.subtitles) || [];
+        const subMeta = [];
+        const subReqs = [];
         for (let i = 0; i < Math.min(subList.length, 3); i++) {
           const s = subList[i];
           const sUrl = absHttps(s.subtitle_url || "");
           if (!sUrl) continue;
-          const sr = await Host.http.get(sUrl, { headers: { "User-Agent": UA, Referer: REFERER }, timeout: 6 });
-          if (sr && sr.ok) {
-            const vtt = biliJsonSubToVtt(sr.json());
-            if (vtt) {
-              subtitles.push({
-                label: cleanText(s.lan_doc || s.lan || "字幕"),
-                lang: s.lan || "zh",
-                format: "vtt",
-                body: vtt,
-              });
+          subMeta.push(s);
+          subReqs.push({
+            url: sUrl,
+            method: "GET",
+            headers: { "User-Agent": UA, Referer: REFERER },
+            timeout: 2,
+          });
+        }
+        if (subReqs.length > 0) {
+          const subResps = await Host.http.batch(subReqs, subReqs.length);
+          for (let i = 0; i < subResps.length; i++) {
+            const entry = subResps[i];
+            if (entry && entry.ok && entry.response && entry.response.ok) {
+              const vtt = biliJsonSubToVtt(entry.response.json());
+              if (vtt) {
+                const s = subMeta[i];
+                subtitles.push({
+                  label: cleanText(s.lan_doc || s.lan || "字幕"),
+                  lang: s.lan || "zh",
+                  format: "vtt",
+                  body: vtt,
+                });
+              }
             }
           }
         }
@@ -1710,29 +1780,40 @@
       if (!/^\d+$/.test(mid)) Host.raise("INVALID_AUTHOR", "无效的 UP 主 ID");
 
       const auth = getAuthMeta();
-      const cookie = await ensureCookie();
-      const hdrs = { "User-Agent": UA, Referer: "https://space.bilibili.com/" + mid, Cookie: cookie };
-      const reqs = [
-        { url: "https://api.bilibili.com/x/space/wbi/acc/info", method: "GET", params: await wbiSign({ mid: mid, web_location: "1550101" }), headers: hdrs, timeout: 10 },
-        { url: "https://api.bilibili.com/x/relation/stat", method: "GET", params: { vmid: mid }, headers: hdrs, timeout: 8 },
-      ];
-      if (auth.loggedIn) {
-        reqs.push({ url: "https://api.bilibili.com/x/relation", method: "GET", params: { fid: mid }, headers: hdrs, timeout: 8 });
-      }
-      const baseResps = await Host.http.batch(reqs, reqs.length);
-      const infoData = ((baseResps[0] && baseResps[0].ok && baseResps[0].response && baseResps[0].response.json()) || {}).data || {};
-      const statData = ((baseResps[1] && baseResps[1].ok && baseResps[1].response && baseResps[1].response.json()) || {}).data || {};
-      const relData = baseResps[2] && baseResps[2].ok && baseResps[2].response ? ((baseResps[2].response.json() || {}).data || {}) : {};
+      const authorCacheKey = "bili_comm:author:" + mid;
+      let authorMeta = Host.cache.get(authorCacheKey);
+      if (!authorMeta || typeof authorMeta !== "object" || !authorMeta.id) {
+        const cookie = await ensureCookie();
+        const hdrs = { "User-Agent": UA, Referer: "https://space.bilibili.com/" + mid, Cookie: cookie };
+        const reqs = [
+          { url: "https://api.bilibili.com/x/space/wbi/acc/info", method: "GET", params: await wbiSign({ mid: mid, web_location: "1550101" }), headers: hdrs, timeout: 10 },
+          { url: "https://api.bilibili.com/x/relation/stat", method: "GET", params: { vmid: mid }, headers: hdrs, timeout: 8 },
+        ];
+        if (auth.loggedIn) {
+          reqs.push({ url: "https://api.bilibili.com/x/relation", method: "GET", params: { fid: mid }, headers: hdrs, timeout: 8 });
+        }
+        const baseResps = await Host.http.batch(reqs, reqs.length);
+        const infoData = ((baseResps[0] && baseResps[0].ok && baseResps[0].response && baseResps[0].response.json()) || {}).data || {};
+        const statData = ((baseResps[1] && baseResps[1].ok && baseResps[1].response && baseResps[1].response.json()) || {}).data || {};
+        const relData = baseResps[2] && baseResps[2].ok && baseResps[2].response ? ((baseResps[2].response.json() || {}).data || {}) : {};
 
-      const authorMeta = {
-        id: mid,
-        name: cleanText(infoData.name || mid),
-        avatar: avatarUrl(infoData.face || ""),
-        bio: cleanText(infoData.sign || ""),
-        fansText: fmtCount(statData.follower || 0) + " 粉丝",
-        videosText: "",
-        followed: Boolean(relData.attribute === 2 || relData.attribute === 6),
-      };
+        authorMeta = {
+          id: mid,
+          name: cleanText(infoData.name || mid),
+          avatar: avatarUrl(infoData.face || ""),
+          bio: cleanText(infoData.sign || ""),
+          fansText: fmtCount(statData.follower || 0) + " 粉丝",
+          videosText: "",
+          followed: Boolean(relData.attribute === 2 || relData.attribute === 6),
+        };
+        if (infoData.name || statData.follower !== undefined) {
+          try {
+            Host.cache.set(authorCacheKey, authorMeta, AUTHOR_META_TTL_SEC);
+          } catch (_) {}
+        }
+      } else {
+        authorMeta = Object.assign({}, authorMeta);
+      }
 
       if (tab === "collections") {
         const js = await apiGet("https://api.bilibili.com/x/polymer/web-space/seasons_series_list", {
@@ -2031,6 +2112,9 @@
           csrf: auth.csrf,
         });
         if (js.code !== 0) return { ok: false, message: js.message || "创建失败" };
+        try {
+          if (auth.uid) Host.cache.del("bili_comm:fav_folders:" + auth.uid);
+        } catch (_) {}
         const d = js.data || {};
         return {
           ok: true,
@@ -2184,6 +2268,11 @@
           re_src: "11",
           csrf: auth.csrf,
         });
+        if (js.code === 0 && fid) {
+          try {
+            Host.cache.del("bili_comm:author:" + fid);
+          } catch (_) {}
+        }
         return { ok: js.code === 0, message: js.message || "" };
       }
       return { ok: false, message: "不支持的操作: " + action };
