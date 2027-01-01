@@ -24,7 +24,7 @@
           "https://cdn.jsdelivr.net/gh/qqgg88/miovid-sources@main/community/bilibili.js"
         ],
         "format": "js",
-        "version": "1.0.5",
+        "version": "1.0.6",
         "apiVersion": 1
       },
       "meta": {

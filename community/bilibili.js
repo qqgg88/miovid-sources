@@ -486,6 +486,9 @@
       it.bvid || (it.history && it.history.bvid) || (it.param && String(it.param).startsWith("BV") ? it.param : "") || ""
     ).trim();
     const aid = String((opts && opts.aid) || it.aid || it.id || (it.history && it.history.oid) || "").trim();
+    const cid = String(
+      (opts && opts.cid) || it.cid || (it.history && it.history.cid) || (it.pages && it.pages[0] && it.pages[0].cid) || ""
+    ).trim();
     const id = bvid || (aid ? "av" + aid : "");
     if (!id) return null;
     const title = cleanText(it.title || "");
@@ -516,6 +519,9 @@
       timeText: fmtTime(it.pubdate || it.created || it.view_at || it.fav_time || 0),
       badge: badgeText,
     };
+    if (/^\d+$/.test(cid)) {
+      card.cid = cid;
+    }
     if (opts && opts.favId) {
       card.favId = String(opts.favId);
     }
@@ -583,17 +589,44 @@
     return lines.join("\n");
   }
 
+  function isSlowBiliCdn(u) {
+    const s = String(u || "").trim();
+    if (!s) return false;
+    if (/(\.mcdn\.bilivideo\.cn|\.szbdyd\.com|\.pcdn\.|mirrorakam)/i.test(s)) return true;
+    const pm = /^https?:\/\/(?:\[[^\]]+\]|[^/?#:]+):(\d+)(?:[/?#]|$)/i.exec(s);
+    if (pm && pm[1] !== "80" && pm[1] !== "443") return true;
+    return false;
+  }
+
   function pickDashUrls(node) {
-    const primary = String((node && (node.baseUrl || node.base_url)) || "").trim();
-    const backups = [];
+    const raw = [];
+    const base = String((node && (node.baseUrl || node.base_url)) || "").trim();
+    if (base) raw.push(base);
     const rawBackups = (node && (node.backupUrl || node.backup_url)) || [];
     if (Array.isArray(rawBackups)) {
       for (let i = 0; i < rawBackups.length; i++) {
         const u = String(rawBackups[i] || "").trim();
-        if (u && u !== primary && backups.indexOf(u) < 0) backups.push(u);
+        if (u && raw.indexOf(u) < 0) raw.push(u);
       }
     }
-    return { primary: primary, backups: backups };
+    const fast = [];
+    const slow = [];
+    for (let i = 0; i < raw.length; i++) {
+      if (isSlowBiliCdn(raw[i])) slow.push(raw[i]);
+      else fast.push(raw[i]);
+    }
+    const ordered = fast.concat(slow);
+    return { primary: ordered[0] || "", backups: ordered.slice(1) };
+  }
+
+  function extractDashSegmentBase(node) {
+    const sb = (node && (node.SegmentBase || node.segment_base)) || null;
+    const rawInit = String((sb && (sb.Initialization || sb.initialization)) || "").trim();
+    const rawIndex = String((sb && (sb.indexRange || sb.index_range)) || "").trim();
+    return {
+      initRange: /^\d+-\d+$/.test(rawInit) ? rawInit : "",
+      indexRange: /^\d+-\d+$/.test(rawIndex) ? rawIndex : "",
+    };
   }
 
   async function resolveShortUrl(shortUrl) {
@@ -1558,30 +1591,52 @@
       let onlineText = "";
       try {
         const cookie = await ensureCookie();
-        const hdrs = { "User-Agent": UA, Referer: REFERER, Cookie: cookie };
+        const hdrs = { "User-Agent": UA, Referer: REFERER, Origin: ORIGIN, Cookie: cookie };
+        const playUgcBase = { avid: aid, cid: primaryCid, qn: "127", fnver: "0", fnval: "4048", fourk: "1" };
+        if (!auth.loggedIn) playUgcBase.try_look = "1";
+        let hasCachedPlay = false;
+        try {
+          hasCachedPlay = Boolean(
+            Host.cache.get("bili_comm:playurl:" + primaryCid) ||
+            Host.cache.get("bili_comm:play_inflight:" + primaryCid)
+          );
+        } catch (_) {}
         const reqs = [
           {
             url: "https://api.bilibili.com/x/player/wbi/v2",
             method: "GET",
             params: await wbiSign({ bvid: bvid, cid: primaryCid }),
             headers: hdrs,
-            timeout: 2.5,
+            timeout: 2.0,
           },
           {
             url: "https://api.bilibili.com/x/player/online/total",
             method: "GET",
             params: { bvid: bvid, cid: primaryCid },
             headers: hdrs,
-            timeout: 2.5,
+            timeout: 1.5,
           },
         ];
+        let playReqIdx = -1;
+        if (!hasCachedPlay) {
+          playReqIdx = reqs.length;
+          reqs.push({
+            url: "https://api.bilibili.com/x/player/wbi/playurl",
+            method: "GET",
+            params: await wbiSign(playUgcBase),
+            headers: hdrs,
+            timeout: 4.0,
+          });
+        }
+        let relReqIdx = -1;
         if (auth.loggedIn) {
+          relReqIdx = reqs.length;
           reqs.push({
             url: "https://api.bilibili.com/x/web-interface/archive/relation",
             method: "GET",
             params: { bvid: bvid },
             headers: hdrs,
-            timeout: 2.5,
+            timeout: 1.5,
           });
         }
         const batch = await Host.http.batch(reqs, reqs.length);
@@ -1606,8 +1661,19 @@
           const oData = ((batch[1].response.json() || {}).data) || {};
           if (oData.total) onlineText = String(oData.total).trim();
         }
-        if (auth.loggedIn && batch[2] && batch[2].ok && batch[2].response) {
-          const rel = ((batch[2].response.json() || {}).data) || {};
+        if (playReqIdx >= 0 && batch[playReqIdx] && batch[playReqIdx].ok && batch[playReqIdx].response) {
+          const playJson = batch[playReqIdx].response.json() || {};
+          const playRoot = playJson.data || playJson.result || {};
+          const hasDash = playRoot.dash && Array.isArray(playRoot.dash.video) && playRoot.dash.video.length > 0;
+          const hasDurl = Array.isArray(playRoot.durl) && playRoot.durl.length > 0;
+          if (playJson.code === 0 && (hasDash || hasDurl)) {
+            try {
+              Host.cache.set("bili_comm:playurl:" + primaryCid, playJson, 45);
+            } catch (_) {}
+          }
+        }
+        if (relReqIdx >= 0 && batch[relReqIdx] && batch[relReqIdx].ok && batch[relReqIdx].response) {
+          const rel = ((batch[relReqIdx].response.json() || {}).data) || {};
           actions.liked = Boolean(rel.like);
           actions.coined = parseInt(rel.coin || 0, 10) || 0;
           actions.favorited = Boolean(rel.fav || rel.season_fav);
@@ -1691,35 +1757,51 @@
           mp4Resp = await apiGet("https://api.bilibili.com/pgc/player/web/playurl", Object.assign({}, q, { qn: "64", fnval: "1" }));
         }
       } else {
-        const ugcBase = { avid: aid, cid: cid, qn: "127", fnver: "0", fnval: "4048", fourk: "1" };
-        if (!auth.loggedIn) ugcBase.try_look = "1";
-        const dashParams = await wbiSign(ugcBase);
-        const cookie = await ensureCookie();
-        const hdrs = { "User-Agent": UA, Referer: REFERER, Origin: ORIGIN, Cookie: cookie };
-        const reqs = [
-          { url: "https://api.bilibili.com/x/player/wbi/playurl", method: "GET", params: dashParams, headers: hdrs, timeout: 10 },
-        ];
-        if (!playerInfoData) {
-          reqs.push({ url: "https://api.bilibili.com/x/player/wbi/v2", method: "GET", params: await wbiSign({ aid: aid, cid: cid }), headers: hdrs, timeout: 3 });
-        }
-        const batch = await Host.http.batch(reqs, reqs.length);
-        if (batch[0] && batch[0].ok && batch[0].response) dashResp = batch[0].response.json() || {};
-        if (dashResp && dashResp.code === -352) {
-          Host.cache.del(WBI_CACHE_KEY);
-          dashResp = await wbiGet("https://api.bilibili.com/x/player/wbi/playurl", ugcBase);
-        }
-        if (!playerInfoData && batch[1] && batch[1].ok && batch[1].response) {
-          const parsedPinfo = batch[1].response.json() || {};
-          playerInfoData = parsedPinfo.data || null;
-          if (playerInfoData) {
-            try {
-              Host.cache.set("bili_comm:pinfo:" + cid, playerInfoData, 120);
-            } catch (_) {}
+        const cachedPlayKey = "bili_comm:playurl:" + cid;
+        const cachedPlay = Host.cache.get(cachedPlayKey);
+        const hasAid = /^\d+$/.test(String(aid || "")) && Number(aid) > 0;
+        const hasBvid = /^BV[0-9A-Za-z]{6,}$/i.test(String(bvid || ""));
+        if (cachedPlay && typeof cachedPlay === "object") {
+          dashResp = cachedPlay;
+          try { Host.cache.del(cachedPlayKey); } catch (_) {}
+        } else {
+          try { Host.cache.set("bili_comm:play_inflight:" + cid, 1, 15); } catch (_) {}
+          const ugcBase = { cid: cid, qn: "127", fnver: "0", fnval: "4048", fourk: "1" };
+          if (hasAid) ugcBase.avid = aid;
+          else if (hasBvid) ugcBase.bvid = bvid;
+          if (!auth.loggedIn) ugcBase.try_look = "1";
+          const dashParams = await wbiSign(ugcBase);
+          const cookie = await ensureCookie();
+          const hdrs = { "User-Agent": UA, Referer: REFERER, Origin: ORIGIN, Cookie: cookie };
+          const reqs = [
+            { url: "https://api.bilibili.com/x/player/wbi/playurl", method: "GET", params: dashParams, headers: hdrs, timeout: 10 },
+          ];
+          if (!playerInfoData && (hasBvid || hasAid)) {
+            const v2Base = hasBvid ? { bvid: bvid, cid: cid } : { aid: aid, cid: cid };
+            reqs.push({ url: "https://api.bilibili.com/x/player/wbi/v2", method: "GET", params: await wbiSign(v2Base), headers: hdrs, timeout: 1.5 });
+          }
+          const batch = await Host.http.batch(reqs, reqs.length);
+          if (batch[0] && batch[0].ok && batch[0].response) dashResp = batch[0].response.json() || {};
+          if (dashResp && dashResp.code === -352) {
+            Host.cache.del(WBI_CACHE_KEY);
+            dashResp = await wbiGet("https://api.bilibili.com/x/player/wbi/playurl", ugcBase);
+          }
+          if (!playerInfoData && batch[1] && batch[1].ok && batch[1].response) {
+            const parsedPinfo = batch[1].response.json() || {};
+            playerInfoData = parsedPinfo.data || null;
+            if (playerInfoData) {
+              try {
+                Host.cache.set("bili_comm:pinfo:" + cid, playerInfoData, 120);
+              } catch (_) {}
+            }
           }
         }
         const ugcDashVideos = (((dashResp.data || dashResp.result || {}).dash || {}).video) || [];
         if (!Array.isArray(ugcDashVideos) || ugcDashVideos.length === 0) {
-          mp4Resp = await apiGet("https://api.bilibili.com/x/player/playurl", { avid: aid, cid: cid, qn: "64", fnval: "1", platform: "html5" });
+          const mp4Q = { cid: cid, qn: "64", fnval: "1", platform: "html5" };
+          if (hasAid) mp4Q.avid = aid;
+          else if (hasBvid) mp4Q.bvid = bvid;
+          mp4Resp = await apiGet("https://api.bilibili.com/x/player/playurl", mp4Q);
         }
       }
 
@@ -1740,7 +1822,9 @@
       const audios = audioCandidates.sort(function (a, b) {
         return (parseInt(b.bandwidth || 0, 10) || 0) - (parseInt(a.bandwidth || 0, 10) || 0);
       });
-      const bestAudio = audios.length > 0 ? pickDashUrls(audios[0]) : { primary: "", backups: [] };
+      const bestAudioNode = audios.length > 0 ? audios[0] : null;
+      const bestAudio = bestAudioNode ? pickDashUrls(bestAudioNode) : { primary: "", backups: [] };
+      const aSb = extractDashSegmentBase(bestAudioNode);
 
       const sortedV = videos.slice().sort(function (a, b) {
         const qd = (parseInt(b.id || 0, 10) || 0) - (parseInt(a.id || 0, 10) || 0);
@@ -1760,7 +1844,21 @@
         seen[vu.primary] = true;
         const qm = QN_MAP[qn] || { label: (v.height || qn) + "P", quality: parseInt(v.height || 0, 10) || null };
         if (bestAudio.primary) {
-          streams.push({
+          const vSb = extractDashSegmentBase(v);
+          const dashMeta = {};
+          if (vSb.initRange) dashMeta.videoInitRange = vSb.initRange;
+          if (vSb.indexRange) dashMeta.videoIndexRange = vSb.indexRange;
+          if (aSb.initRange) dashMeta.audioInitRange = aSb.initRange;
+          if (aSb.indexRange) dashMeta.audioIndexRange = aSb.indexRange;
+          if (v.codecs) dashMeta.videoCodecs = String(v.codecs);
+          if (bestAudioNode && bestAudioNode.codecs) dashMeta.audioCodecs = String(bestAudioNode.codecs);
+          if (parseInt(v.bandwidth || 0, 10) > 0) dashMeta.bandwidth = parseInt(v.bandwidth, 10);
+          if (bestAudioNode && parseInt(bestAudioNode.bandwidth || 0, 10) > 0) dashMeta.audioBandwidth = parseInt(bestAudioNode.bandwidth, 10);
+          if (parseInt(v.width || 0, 10) > 0) dashMeta.width = parseInt(v.width, 10);
+          if (parseInt(v.height || 0, 10) > 0) dashMeta.height = parseInt(v.height, 10);
+          if (v.frameRate || v.frame_rate) dashMeta.frameRate = String(v.frameRate || v.frame_rate);
+          if (parseInt(dash.duration || 0, 10) > 0) dashMeta.durationSec = parseInt(dash.duration, 10);
+          const streamObj = {
             label: qm.label + (codec ? " " + codec.toUpperCase() : ""),
             quality: qm.quality,
             codec: codec,
@@ -1770,7 +1868,9 @@
             backupAudioUrls: bestAudio.backups,
             userAgent: UA,
             headers: playHeaders,
-          });
+          };
+          if (Object.keys(dashMeta).length > 0) streamObj.dashMeta = dashMeta;
+          streams.push(streamObj);
         } else {
           streams.push({
             label: qm.label + (codec ? " " + codec.toUpperCase() : ""),
@@ -1813,7 +1913,7 @@
         const subList = (playerInfoData && playerInfoData.subtitle && playerInfoData.subtitle.subtitles) || [];
         const subMeta = [];
         const subReqs = [];
-        for (let i = 0; i < Math.min(subList.length, 3); i++) {
+        for (let i = 0; i < Math.min(subList.length, 2); i++) {
           const s = subList[i];
           const sUrl = absHttps(s.subtitle_url || "");
           if (!sUrl) continue;
@@ -1822,7 +1922,7 @@
             url: sUrl,
             method: "GET",
             headers: { "User-Agent": UA, Referer: REFERER },
-            timeout: 2,
+            timeout: 0.8,
           });
         }
         if (subReqs.length > 0) {
