@@ -23,6 +23,8 @@
   const MAX_OFFICIAL_RESOLVE_FAILURES = 4;
   const DEAD_PROVIDER_TTL_SEC = 300;
   const DEAD_PROVIDER_PREFIX = "dongpiandi:dead_prov:";
+  const PLAY_CACHE_PREFIX = "dongpiandi:play_v2:";
+  const PLAY_CACHE_TTL_SEC = 180;
 
   let memorySecret = "";
   let memoryCookie = "";
@@ -320,11 +322,11 @@
       base,
       "POST",
       "/v1/users/anonymous",
-      { anonymous_id: getOrCreateAnonId(false) },
+      { anonymous_id: getOrCreateAnonId(Boolean(forceRefresh)) },
       { timeout: 10 },
     );
     let cookie = out.ok ? extractSessionCookie(out) : "";
-    if (!cookie && forceRefresh) {
+    if (!cookie && !forceRefresh) {
       out = await apiRequest(
         base,
         "POST",
@@ -343,6 +345,44 @@
       Host.storage.set(SESSION_STORAGE_KEY, cookie);
     } catch (_) {}
     return cookie;
+  }
+
+  function isQuotaExhaustedResponse(status, rawText) {
+    if (status === 402) return true;
+    const raw = String(rawText || "");
+    return (
+      raw.indexOf("token_quota_exceeded") >= 0 ||
+      raw.indexOf("playback_token_insufficient") >= 0 ||
+      raw.indexOf("insufficient_quota") >= 0 ||
+      raw.indexOf("今日可用额度已用完") >= 0 ||
+      raw.indexOf("词元不足") >= 0
+    );
+  }
+
+  function parseRetryAfterMs(rawText) {
+    const raw = String(rawText || "");
+    const m = /"retry_after_ms"\s*:\s*(\d+)/.exec(raw);
+    const val = m ? Number(m[1]) : 1200;
+    if (!isFinite(val) || val <= 0) return 1200;
+    return Math.max(800, Math.min(2500, Math.trunc(val)));
+  }
+
+  function isExtensionlessMp4Url(url, urlKind) {
+    const lower = String(url || "").trim().toLowerCase();
+    const path = lower.split(/[?#]/)[0] || "";
+    if (path.indexOf(".m3u8") >= 0 || path.indexOf("m3u8") >= 0) return false;
+    const knownExts = [".mp4", ".m4v", ".mov", ".mkv", ".webm", ".flv", ".ts"];
+    for (let i = 0; i < knownExts.length; i++) {
+      if (path.endsWith(knownExts[i])) return false;
+    }
+    if (String(urlKind || "").trim().toLowerCase() === "mp4") return true;
+    return (
+      lower.indexOf("mime_type=video_mp4") >= 0 ||
+      lower.indexOf("mime_type=video%2fmp4") >= 0 ||
+      lower.indexOf(".bytetos.com/tos-") >= 0 ||
+      lower.indexOf(".onewsvod.com/") >= 0 ||
+      lower.indexOf(".novelfmvod.com/") >= 0
+    );
   }
 
   function isSessionRequiredResponse(status, rawText) {
@@ -951,6 +991,17 @@
       const token = String(playData || "").trim();
       if (!token) Host.raise("PARSE_ERROR", "缺少播放凭证");
 
+      const playCacheKey = PLAY_CACHE_PREFIX + token;
+      try {
+        const cachedRaw = Host.cache.get(playCacheKey);
+        if (typeof cachedRaw === "string" && cachedRaw) {
+          const cached = JSON.parse(cachedRaw);
+          if (cached && Array.isArray(cached.streams) && cached.streams.length > 0) {
+            return { streams: cached.streams };
+          }
+        }
+      } catch (_) {}
+
       const resData = await apiJson(
         base,
         "GET",
@@ -1001,8 +1052,9 @@
         if (/360|流畅/.test(s)) return 360;
         return undefined;
       }
-      const officialTarget = directLines.length === 0 ? 4 : 3;
+      const officialTarget = 2;
       let refreshedAnonThisPlay = false;
+      let retriedRateLimitThisPlay = false;
 
       for (let i = 0; i < orderedTickets.length && officialResolved < officialTarget; i++) {
         const ln = orderedTickets[i];
@@ -1013,12 +1065,29 @@
         if (!ticket) continue;
 
         let out = await apiRequest(base, "POST", "/v1/playback/resolve-line?view=compact", { ticket }, { cookie });
-        if (!out.ok && isSessionRequiredResponse(out.status, out.body) && !refreshedAnonThisPlay) {
+        if (
+          !out.ok &&
+          (isSessionRequiredResponse(out.status, out.body) || isQuotaExhaustedResponse(out.status, out.body)) &&
+          !refreshedAnonThisPlay
+        ) {
           refreshedAnonThisPlay = true;
-          cookie = await obtainAnonCookie(base, true);
+          cookie = await obtainAnonCookie(base, Boolean(cookie));
           if (cookie) {
             out = await apiRequest(base, "POST", "/v1/playback/resolve-line?view=compact", { ticket }, { cookie });
           }
+        }
+        if (
+          !out.ok &&
+          out.status === 429 &&
+          officialResolved === 0 &&
+          directLines.length === 0 &&
+          !retriedRateLimitThisPlay
+        ) {
+          retriedRateLimitThisPlay = true;
+          try {
+            Host.time.sleep(parseRetryAfterMs(out.body));
+          } catch (_) {}
+          out = await apiRequest(base, "POST", "/v1/playback/resolve-line?view=compact", { ticket }, { cookie });
         }
         if (!out.ok) {
           officialFailures += 1;
@@ -1026,6 +1095,7 @@
             markProviderDead(prov);
           }
           if (
+            out.status === 429 ||
             isGlobalOfficialBlockError(out.status, out.body) ||
             officialFailures >= MAX_OFFICIAL_RESOLVE_FAILURES
           ) {
@@ -1046,14 +1116,19 @@
         officialResolved += 1;
         const lbl = String(resolved.label || ln.label || "官方线路").trim();
         const qn = parseQualityNum(resolved.quality || ln.quality || lbl);
-        streams.push({
+        const extlessMp4 = isExtensionlessMp4Url(finalUrl, resolved.url_kind || ln.url_kind);
+        const streamEntry = {
           label: lbl,
           quality: qn,
           url: finalUrl,
-          relay: "auto",
+          relay: extlessMp4 ? "always" : "auto",
           headers: { "User-Agent": UA },
           _rank: 1,
-        });
+        };
+        if (extlessMp4) {
+          streamEntry.playerHints = { demuxerFormat: "mp4" };
+        }
+        streams.push(streamEntry);
       }
 
       const maxDirect = Math.min(directLines.length, 8);
@@ -1084,6 +1159,9 @@
         return (b._rank || 0) - (a._rank || 0);
       });
       for (let i = 0; i < streams.length; i++) delete streams[i]._rank;
+      try {
+        Host.cache.set(playCacheKey, JSON.stringify({ streams }), PLAY_CACHE_TTL_SEC);
+      } catch (_) {}
       return { streams };
     },
 
