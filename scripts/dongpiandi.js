@@ -14,12 +14,13 @@
   const CLIENT_VERSION = "1.0.0";
   const PROTOCOL_VERSION = "2026-07-05.library-v2.playback-v1";
   const SECRET_STORAGE_KEY = "dongpiandi:hmac_secret";
+  const ANON_ID_STORAGE_KEY = "dongpiandi:anonymous_id";
   const SESSION_STORAGE_KEY = "dongpiandi:anon_cookie";
   const SESSION_CACHE_KEY = "dongpiandi:anon_cookie_ttl";
   const EPISODE_BATCH_LIMIT = 48;
   const EPISODE_FETCH_CONCURRENCY = 4;
   const MAX_ALL_EPISODES = 2000;
-  const MAX_OFFICIAL_RESOLVE_FAILURES = 3;
+  const MAX_OFFICIAL_RESOLVE_FAILURES = 4;
   const DEAD_PROVIDER_TTL_SEC = 300;
   const DEAD_PROVIDER_PREFIX = "dongpiandi:dead_prov:";
 
@@ -276,6 +277,31 @@
     return "";
   }
 
+  function getOrCreateAnonId(rotate) {
+    if (!rotate) {
+      try {
+        const saved = Host.storage.get(ANON_ID_STORAGE_KEY);
+        if (typeof saved === "string" && saved.trim().length >= 8) {
+          return saved.trim();
+        }
+      } catch (_) {}
+    }
+    const created = "web_" + randomHex16();
+    try {
+      Host.storage.set(ANON_ID_STORAGE_KEY, created);
+    } catch (_) {}
+    return created;
+  }
+
+  function extractSessionCookie(out) {
+    let cookie = extractCookieFromResponse(out.res);
+    if (!cookie && out.data && typeof out.data.session_token === "string") {
+      const tok = out.data.session_token.trim();
+      if (tok.length > 10) cookie = "ai_movie_session=" + tok;
+    }
+    return cookie;
+  }
+
   async function obtainAnonCookie(base, forceRefresh) {
     if (!forceRefresh) {
       const cached = getCachedAnonCookie();
@@ -290,9 +316,24 @@
       } catch (_) {}
     }
 
-    const out = await apiRequest(base, "POST", "/v1/users/anonymous", {}, { timeout: 10 });
-    if (!out.ok) return "";
-    const cookie = extractCookieFromResponse(out.res);
+    let out = await apiRequest(
+      base,
+      "POST",
+      "/v1/users/anonymous",
+      { anonymous_id: getOrCreateAnonId(false) },
+      { timeout: 10 },
+    );
+    let cookie = out.ok ? extractSessionCookie(out) : "";
+    if (!cookie && forceRefresh) {
+      out = await apiRequest(
+        base,
+        "POST",
+        "/v1/users/anonymous",
+        { anonymous_id: getOrCreateAnonId(true) },
+        { timeout: 10 },
+      );
+      cookie = out.ok ? extractSessionCookie(out) : "";
+    }
     if (!cookie) return "";
     memoryCookie = cookie;
     try {
@@ -960,7 +1001,8 @@
         if (/360|流畅/.test(s)) return 360;
         return undefined;
       }
-      const officialTarget = 2;
+      const officialTarget = directLines.length === 0 ? 4 : 3;
+      let refreshedAnonThisPlay = false;
 
       for (let i = 0; i < orderedTickets.length && officialResolved < officialTarget; i++) {
         const ln = orderedTickets[i];
@@ -971,7 +1013,8 @@
         if (!ticket) continue;
 
         let out = await apiRequest(base, "POST", "/v1/playback/resolve-line?view=compact", { ticket }, { cookie });
-        if (!out.ok && isSessionRequiredResponse(out.status, out.body) && !cookie) {
+        if (!out.ok && isSessionRequiredResponse(out.status, out.body) && !refreshedAnonThisPlay) {
+          refreshedAnonThisPlay = true;
           cookie = await obtainAnonCookie(base, true);
           if (cookie) {
             out = await apiRequest(base, "POST", "/v1/playback/resolve-line?view=compact", { ticket }, { cookie });
@@ -1013,7 +1056,7 @@
         });
       }
 
-      const maxDirect = Math.min(directLines.length, 5);
+      const maxDirect = Math.min(directLines.length, 8);
       for (let i = 0; i < maxDirect; i++) {
         const ln = directLines[i];
         const finalUrl = String(ln.url || "").trim();
